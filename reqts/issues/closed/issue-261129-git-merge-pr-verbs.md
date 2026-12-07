@@ -1,6 +1,6 @@
 # Issue 261129-git-merge-pr-verbs: tt git merge, fetch --pr and branch verbs for PR batch-merging in a sandbox
 
-> status: open 2026-11-29 · labels: tt-git, guard, verbs · summary: merging contributor PRs from a throwaway
+> status: closed 2026-12-07, fixed by `80ea0b9` · labels: tt-git, guard, verbs · summary: merging contributor PRs from a throwaway
 > sandbox clone takes raw `git -C` calls for fetch-PR-heads, branch, merge, abort and push-to-another-name. Add
 > bounded verbs so the flow stays in the typed lane. Measured against genscalator v0.10.3.
 
