@@ -369,9 +369,19 @@ class CliSuite extends munit.FunSuite:
   test("text count reads UTF-8 (Swedish å/ä/ö not mangled) — regression for the latin1 bug") {
     val f = os.temp(contents = "Björn\nRegnell\n", suffix = ".txt")
     try
-      val (code, out, _) = run("text", "count", f.toString, "ö")
+      // The pattern is the ASCII regex escape for ö, so this tests FILE decoding only, on every
+      // platform; the non-ASCII ARGUMENT has its own test below (issue 261207-windows-nonascii-argv).
+      val (code, out, _) = run("text", "count", f.toString, "\\u00f6")
       assertEquals(code, 0)
       assertEquals(out, "1") // read as latin1 the UTF-8 ö byte-pair would NOT match the char 'ö' → 0
+    finally os.remove(f)
+  }
+  test("a non-ASCII ARGUMENT reaches the tool intact") {
+    assume(!isWindows, "issue 261207-windows-nonascii-argv: the Windows native exe mangles non-ASCII argv")
+    val f = os.temp(contents = "Björn\nRegnell\n", suffix = ".txt")
+    try
+      val (code, out, _) = run("text", "count", f.toString, "ö")
+      assertEquals((code, out), (0, "1"))
     finally os.remove(f)
   }
   test("text match preserves UTF-8 Swedish characters in its output (no mojibake)") {
@@ -707,7 +717,8 @@ class CliSuite extends munit.FunSuite:
     try
       os.write(d / "real", "x")
       java.nio.file.Files.createSymbolicLink((d / "link").toNIO, java.nio.file.Path.of("real"))
-      assertEquals(WhichTool.chainOf((d / "link").toNIO).map(_.toString), Vector((d / "real").toString))
+      // NIO paths, not strings: os.Path renders `C:/…` on Windows, java.nio `C:\…` (v0.10.4 release build)
+      assertEquals(WhichTool.chainOf((d / "link").toNIO).map(_.toString), Vector((d / "real").toNIO.toString))
       assertEquals(WhichTool.chainOf((d / "real").toNIO), Vector.empty) // not a link -> no hops
     finally TestFs.removeAllForce(d)
   }
@@ -2704,7 +2715,8 @@ class CliSuite extends munit.FunSuite:
     try
       // identical AND Swedish -> only "på rad"; "program" is identical but must NOT be selected
       val (_, out, _) = run("tsv", "count", f.toString,
-        "--col", "key", "--same-as", "value", "--col", "value", "--matches", "[åäöÅÄÖ]")
+        // ASCII regex escapes for [åäöÅÄÖ]: a literal non-ASCII argv is mangled on Windows (issue 261207-windows-nonascii-argv)
+        "--col", "key", "--same-as", "value", "--col", "value", "--matches", "[\\u00e5\\u00e4\\u00f6\\u00c5\\u00c4\\u00d6]")
       assertEquals(out, "1")
     finally os.remove(f)
   }

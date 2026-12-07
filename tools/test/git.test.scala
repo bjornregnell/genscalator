@@ -515,7 +515,8 @@ class GitPrBatchSuite extends munit.FunSuite:
       assert(clue(out).contains("merge aborted"))
       assert(!os.exists(sandbox / ".git" / "MERGE_HEAD"))
       assertEquals(os.proc("git", "rev-parse", "HEAD").call(cwd = sandbox).out.trim(), before)
-      assertEquals(os.read(sandbox / "base.txt"), "local base\n")
+      // CRLF-normalised: on Windows git's autocrlf rewrites the restored file's line ending
+      assertEquals(os.read(sandbox / "base.txt").replace("\r\n", "\n"), "local base\n")
     finally TestFs.removeAllForce(work)
   }
 

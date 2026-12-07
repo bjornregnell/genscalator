@@ -60,7 +60,8 @@ class WhichUnitSuite extends munit.FunSuite:
     assertEquals(scan.installs, Vector((real / "tool").toNIO), "one file must count as one install")
     // the alias is not dropped: two PATH entries really do reach this file, and that is worth saying
     assertEquals(scan.aliases.map((a, f) => (a.toString, f.toString)),
-      Vector(((link / "tool").toString, (real / "tool").toString)))
+      // toNIO.toString on both sides: os.Path renders `C:/…` on Windows, java.nio `C:\…`
+      Vector(((link / "tool").toNIO.toString, (real / "tool").toNIO.toString)))
     // and the display path is still the one PATH resolution would use — resolution order is untouched
     assertEquals(WhichTool.hitsFor("tool", Vector(real.toNIO, link.toNIO)), Vector((real / "tool").toNIO))
   }

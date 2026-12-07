@@ -39,6 +39,11 @@ changes that could surprise are marked ⚠.
   used to print local time with exit 0. A usage text printed after bad arguments now always exits 2. The
   same sweep over the other verbs is still open. `tt issue new` now says how many words a too-long slug
   has. (issue 261011-unknown-flags-silently-ignored)
+- ⚠ **Known issue, Windows binary:** a non-ASCII command-line argument reaches the native `tt.exe`
+  mangled, so `tt text count f ö` counts 0. A regex escape (`ö`) works around it. Found by this
+  release's Windows build, whose runner changed since v0.10.3; the tests that caught it now pass the
+  pattern as an escape, and a new test for the argument itself is skipped on Windows until the fix.
+  (issue 261207-windows-nonascii-argv)
 
 ## v0.10.3: improved tooling and test suite
 
