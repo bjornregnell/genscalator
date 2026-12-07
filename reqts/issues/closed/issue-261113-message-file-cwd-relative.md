@@ -1,6 +1,6 @@
 # Issue 261113-message-file-cwd-relative: tt git resolves --message-file and --out against the cwd, not --repo, while --add and the help examples are repo-relative
 
-> status: open 2026-11-13 · labels: tools, git, ux · measured against: genscalator v0.10.3, main at `d8c7a83`
+> status: closed 2026-12-07, fixed by `14aef54` · labels: tools, git, ux · measured against: genscalator v0.10.3, main at `d8c7a83`
 > on Linux · summary: in `tt git commit`, `--add` paths are relative to `--repo` (git runs there), but
 > `--message-file` is resolved against the caller's cwd. The help example `--repo /abs/repo --message-file
 > tmp/msg.txt` and the house rule "write the message into the repo's gitignored tmp/" both read as repo-relative,

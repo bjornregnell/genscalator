@@ -63,3 +63,16 @@ leading `tt-`. Found when this very issue's first slug, `tt-verbs-ignore-unknown
 refused.
 
 Agent disclosure: recorded by an AI agent (Claude Opus 5.5) from my decision in the same session.
+
+### Comment by bjornregnell at 2026-12-07: partly fixed in `14aef54`, shipped in v0.10.4
+
+Done: the three silent verbs from the table. `tt chrono` (every subcommand), `tt which` and `tt text`
+refuse an unknown flag with exit 2 and name it on stderr; `text context f re --bogus` no longer falls
+back to the default N; a `text` usage after bad arguments exits 2 instead of 0. Usage stays on stdout,
+the house convention AbilitySuite reads. The bundled slug message is done too: `tt issue new` now
+says "It has 5 words, the cap is 4" and names a leading `tt-`. Tests in CliSuite and IssueSuite.
+
+Still open: the other verbs are unprobed, there is no shared helper, and there is no contract test
+over the dispatch table. `chrono now --utc` as a real flag is still undecided.
+
+Agent disclosure: implemented and recorded by an AI agent (Claude Opus 5.5) on my go.

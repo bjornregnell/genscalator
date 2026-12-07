@@ -8,6 +8,12 @@ file before adopting a new version: it changes the agent's operating rules, so r
 
 ## Unreleased
 
+## v0.10.4: typed PR batch-merging and a dated git log
+
+A small release of fixes found in daily use. Merging a batch of contributor PRs now stays inside
+`tt git`, `tt git log` can answer "when", and three verbs stop dropping unknown flags. Behaviour
+changes that could surprise are marked ⚠.
+
 - **Behaviour change: `tt forge` talks to GitHub by default.** Before, a call without a dialect flag went to
   Codeberg (Gitea/Forgejo). genscalator has no Codeberg repo any more, so a forgotten `--gh` asked the wrong
   host and got a 404 that read like a missing release. `--gh` still works and is now a no-op. Use the new
@@ -21,6 +27,18 @@ file before adopting a new version: it changes the agent's operating rules, so r
   `push --refspec <src:dst>` (no `+`, no wildcards, no deletions). This moves `merge` from "off by design"
   to "bounded", the same way `rm` was added: an allowlist grant of `Bash(tt git *)` now also covers it.
   (issue 261129-git-merge-pr-verbs)
+- **`tt git log` answers "when".** New `--until D` beside `--since D`, and each row now carries the
+  author date: `<sha>⇥<date>⇥<email>⇥<subject>`. ⚠ The row gained a column, so a script that splits on
+  tabs must shift by one. A bare `YYYY-MM-DD` in `--since`/`--until` now means 00:00 that day; plain git
+  reads it as that date at the current time of day, which gave plausible wrong dates in the v0.10.3
+  CHANGELOG. (issue 261101-git-log-date-gaps)
+- ⚠ **Relative paths in `tt git` resolve against `--repo`**, not the cwd: `--message-file` and
+  `show --out` now follow `--add` and `--path`, matching every help example. A message file that exists
+  only under the cwd is still used, with a printed note. (issue 261113-message-file-cwd-relative)
+- **Unknown flags are refused, not dropped**, in `tt chrono`, `tt which` and `tt text`: `tt chrono now --utc`
+  used to print local time with exit 0. A usage text printed after bad arguments now always exits 2. The
+  same sweep over the other verbs is still open. `tt issue new` now says how many words a too-long slug
+  has. (issue 261011-unknown-flags-silently-ignored)
 
 ## v0.10.3: improved tooling and test suite
 

@@ -1,6 +1,6 @@
 # Issue 261101-git-log-date-gaps: tt git log has no --until and prints no dates, so dating a commit takes a bisection
 
-> status: open 2026-11-01 · labels: tools, git, enhancement · measured against: main at `a07c032` ·
+> status: closed 2026-12-07, fixed by `14aef54` · labels: tools, git, enhancement · measured against: main at `a07c032` ·
 > summary: `tt git log` takes `--since` but not `--until`, and prints sha, author and headline with no
 > date. "When was commit X made?" therefore has no one-call answer: it takes pairs of `--since` queries
 > narrowing in on the day, and the alternative is a raw `git log --format=%ad`, which is exactly the
