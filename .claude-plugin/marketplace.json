@@ -8,7 +8,7 @@
         "source": "github",
         "repo": "bjornregnell/genscalator",
         "ref": "v0.10.4",
-        "sha": ""
+        "sha": "c1515cca20f291b175ef9f4defe8c480eeec1f47"
       },
       "description": "The genscalator `tt` toolbox + the toolbox-habit skill, packaged for Claude Code.",
       "version": "0.10.4"
