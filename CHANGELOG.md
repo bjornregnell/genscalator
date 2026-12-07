@@ -15,6 +15,12 @@ file before adopting a new version: it changes the agent's operating rules, so r
   forge, as before. (issue 261114-forge-default-github)
 - The Codeberg mirror is dropped. GitHub is the public home, GitLab a public mirror, and coursegit a closed
   backup. (issue 261114-drop-codeberg-mirror)
+- **`tt git` can batch-merge PRs in a sandbox clone with no raw git.** New: `fetch --pr N` (PR heads into
+  local `prN`, fast-forward only), `branch --new <name> --from <ref>`, a bounded `merge --ref <ref>` (always
+  `--no-ff`, clean tree only, stops on conflicts and commits nothing) with `merge --abort`, and
+  `push --refspec <src:dst>` (no `+`, no wildcards, no deletions). This moves `merge` from "off by design"
+  to "bounded", the same way `rm` was added: an allowlist grant of `Bash(tt git *)` now also covers it.
+  (issue 261129-git-merge-pr-verbs)
 
 ## v0.10.3: improved tooling and test suite
 

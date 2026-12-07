@@ -346,6 +346,115 @@ class GitLogSuite extends munit.FunSuite:
     finally TestFs.removeAllForce(work)
   }
 
+// PR batch-merging (issue 261129-git-merge-pr-verbs): replay the sandbox flow end-to-end against a bare
+// "forge" whose PR heads live under refs/pull/N/head, exactly where GitHub serves them. Only success paths
+// go through dispatch (a refusal calls sys.exit); the refusal RULES that are pure are tested directly.
+class GitPrBatchSuite extends munit.FunSuite:
+  import GitTestIo.*
+
+  test("checkRefspec accepts one src:dst pair and refuses force, wildcards and deletions") {
+    assertEquals(Git.checkRefspec("easy-batch:master"), Right(("easy-batch", "master")))
+    assert(Git.checkRefspec("+easy-batch:master").isLeft, "a leading + is a per-ref force")
+    assert(Git.checkRefspec("refs/heads/*:refs/heads/*").isLeft)
+    assert(Git.checkRefspec(":master").isLeft, "an empty src deletes the remote branch")
+    assert(Git.checkRefspec("easy-batch:").isLeft)
+    assert(Git.checkRefspec("easy-batch").isLeft)
+    assert(Git.checkRefspec("a:b:c").isLeft)
+  }
+
+  test("prRefspec has no leading + (an existing prN is fast-forwarded, never replaced)") {
+    assertEquals(Git.prRefspec(1069), "pull/1069/head:pr1069")
+  }
+
+  test("parse: fetch --pr, merge --abort, branch --new/--from, push --refspec") {
+    assertEquals(Git.parseFetchArgs(List("--repo", "/r", "--pr", "7", "--pr", "9")).prs, Vector(7, 9))
+    val m = Git.parseMergeArgs(List("--repo", "/r", "--abort"))
+    assert(m.abort && m.ref.isEmpty)
+    val b = Git.parseBranchArgs(List("--repo", "/r", "--new", "batch", "--from", "origin/main"))
+    assertEquals((b.name, b.from), (Some("batch"), Some("origin/main")))
+    assertEquals(Git.parsePushArgs(List("--repo", "/r", "--refspec", "batch:main")).refspec, Some("batch:main"))
+  }
+
+  // forge = a bare repo with main plus two PR heads under refs/pull/N/head; returns (forge, clone)
+  private def setupForge(work: os.Path, pr2File: String, pr2Content: String): (os.Path, os.Path) =
+    val forge = work / "forge.git"
+    os.makeDir.all(forge)
+    os.proc("git", "init", "--bare", "--initial-branch=main", forge.toString).call(cwd = work)
+    val author = work / "author"
+    os.proc("git", "clone", forge.toString, author.toString).call(cwd = work)
+    os.proc("git", "config", "user.email", "test@example.com").call(cwd = author)
+    os.proc("git", "config", "user.name", "Test").call(cwd = author)
+    os.proc("git", "switch", "-c", "main").call(cwd = author)
+    commitFile(author, "base.txt", "base\n", "seed")
+    os.proc("git", "push", "origin", "main").call(cwd = author)
+    os.proc("git", "switch", "-c", "one").call(cwd = author)
+    commitFile(author, "one.txt", "one\n", "pr one")
+    os.proc("git", "push", "origin", "one:refs/pull/1/head").call(cwd = author)
+    os.proc("git", "switch", "main").call(cwd = author)
+    os.proc("git", "switch", "-c", "two").call(cwd = author)
+    commitFile(author, pr2File, pr2Content, "pr two")
+    os.proc("git", "push", "origin", "two:refs/pull/2/head").call(cwd = author)
+    val sandbox = work / "sandbox"
+    os.proc("git", "clone", forge.toString, sandbox.toString).call(cwd = work)
+    os.proc("git", "config", "user.email", "test@example.com").call(cwd = sandbox)
+    os.proc("git", "config", "user.name", "Test").call(cwd = sandbox)
+    (forge, sandbox)
+
+  test("fetch --pr, branch, merge twice, push --refspec: the whole batch with zero raw git") {
+    val work = os.temp.dir(prefix = "ttgit-")
+    try
+      val (forge, sandbox) = setupForge(work, "two.txt", "two\n")
+      val f = captureOut(Git.dispatch("fetch", "--repo", sandbox.toString, "--remote", "origin", "--pr", "1", "--pr", "2"))
+      assert(clue(f).contains("pr1 <- origin pull/1/head"))
+      assert(clue(f).contains("pr2 <- origin pull/2/head"))
+
+      val b = captureOut(Git.dispatch("branch", "--repo", sandbox.toString, "--new", "batch", "--from", "origin/main"))
+      assert(clue(b).contains("on new branch batch"))
+
+      os.write(sandbox / "untracked-msg.txt", "scratch\n")   // untracked files must not block a merge
+      Git.dispatch("merge", "--repo", sandbox.toString, "--ref", "pr1")
+      val msg = work / "msg.txt"
+      os.write(msg, "Merge PR 2 with a message from a file\n")
+      Git.dispatch("merge", "--repo", sandbox.toString, "--ref", "pr2", "--message-file", msg.toString)
+
+      // two --no-ff merge commits: each has two parents, and the second carries the file's message
+      val parents = os.proc("git", "rev-list", "--parents", "-n", "1", "HEAD").call(cwd = sandbox).out.trim().split(" ")
+      assertEquals(parents.length, 3, "HEAD must be a merge commit (sha + two parents)")
+      assertEquals(os.proc("git", "log", "-1", "--format=%s").call(cwd = sandbox).out.trim(),
+        "Merge PR 2 with a message from a file")
+      assert(os.exists(sandbox / "one.txt") && os.exists(sandbox / "two.txt"))
+
+      // merging pr1 again changes nothing, and the report must not claim a merge
+      val again = captureOut(Git.dispatch("merge", "--repo", sandbox.toString, "--ref", "pr1"))
+      assert(clue(again).contains("nothing to merge"))
+      assert(!clue(again).contains("merged pr1"))
+
+      Git.dispatch("push", "--repo", sandbox.toString, "--remote", "origin", "--refspec", "batch:main")
+      assertEquals(os.proc("git", "rev-parse", "main").call(cwd = forge).out.trim(),
+                   os.proc("git", "rev-parse", "HEAD").call(cwd = sandbox).out.trim())
+    finally TestFs.removeAllForce(work)
+  }
+
+  test("merge --abort restores the pre-merge state after a conflict") {
+    val work = os.temp.dir(prefix = "ttgit-")
+    try
+      // PR 2 rewrites base.txt, and so does a local commit: merging pr2 must conflict
+      val (_, sandbox) = setupForge(work, "base.txt", "pr two's base\n")
+      Git.dispatch("fetch", "--repo", sandbox.toString, "--pr", "2")
+      commitFile(sandbox, "base.txt", "local base\n", "local change")
+      val before = os.proc("git", "rev-parse", "HEAD").call(cwd = sandbox).out.trim()
+      // the conflicting merge itself exits via sys.exit, so start it raw here and test the abort path
+      os.proc("git", "merge", "--no-ff", "--no-edit", "pr2").call(cwd = sandbox, check = false)
+      assert(os.exists(sandbox / ".git" / "MERGE_HEAD"), "setup: the merge should have stopped on a conflict")
+
+      val out = captureOut(Git.dispatch("merge", "--repo", sandbox.toString, "--abort"))
+      assert(clue(out).contains("merge aborted"))
+      assert(!os.exists(sandbox / ".git" / "MERGE_HEAD"))
+      assertEquals(os.proc("git", "rev-parse", "HEAD").call(cwd = sandbox).out.trim(), before)
+      assertEquals(os.read(sandbox / "base.txt"), "local base\n")
+    finally TestFs.removeAllForce(work)
+  }
+
 // The help string is a CARRIER of the verb set, and it had drifted from the dispatch table it describes:
 // `diff` and `rm` both shipped without ever being listed, and the safety paragraph went further and named
 // `rm` among the verbs "not on the tool, by design" — the very sentence used to argue that allowlisting

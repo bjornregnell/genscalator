@@ -2,9 +2,10 @@
 //> using jvm 21
 //> using dep com.lihaoyi::os-lib:0.11.10
 
-// git — typed, SAFE git helper for agents. It exposes ONLY add/commit/push plus fast-forward-only pull,
-// fetch, and read-only show (never reset, rebase, merge, --force, rm, or clean — the destructive/interactive
-// verbs stay off the tool entirely, so `Bash(tt git *)` cannot become a data-loss vector). Its whole reason to exist: the commit message is read from a FILE (`--message-file`),
+// git — typed, SAFE git helper for agents. It exposes add/commit/push, fast-forward-only pull, fetch (incl.
+// PR heads), read-only show/log/diff, a tracked-only rm, and a BOUNDED branch/merge pair for PR batches
+// (never reset, rebase, --force, clean, or an unbounded merge — the verbs that can destroy work stay off the
+// tool entirely, so `Bash(tt git *)` cannot become a data-loss vector). Its whole reason to exist: the commit message is read from a FILE (`--message-file`),
 // so message prose containing shell-glob metachars (backticks, `$`, `!`, `<->`, `{a,b}`, bare `*`) NEVER
 // appears on the command line — which kills the recurring "commit-message metachar" allowlist tripwire at
 // the source, and lets messages legitimately contain `code` spans again.
@@ -54,11 +55,26 @@ object Git {
       |  git push  --repo <dir> [--remote <name>]... [--tags]
       |                                  push already-committed work; repeat --remote for a
       |                                  mirror set, omit it for the branch's upstream
+      |  git push  --repo <dir> [--remote <name>]... --refspec <src:dst>
+      |                                  push local <src> to remote branch <dst> (e.g. a sandbox
+      |                                  batch branch to master); fast-forward only, refuses a
+      |                                  leading '+', wildcards and empty sides (deletions)
       |  git pull  --repo <dir>          fast-forward only: either FFs or fails loudly
       |  git fetch --repo <dir> [--remote <name>]...
       |                                  update remote-tracking refs (never the working tree);
       |                                  repeat --remote for several remotes — the report names
       |                                  each remote contacted and lists any it did not touch
+      |  git fetch --repo <dir> [--remote <name>] --pr N [--pr N]...
+      |                                  fetch GitHub PR heads into local branches prN; an
+      |                                  existing prN is only fast-forwarded, never replaced
+      |  git branch --repo <dir> --new <name> --from <ref>
+      |                                  create AND switch to a new branch; refuses a dirty tree
+      |                                  and an existing name (never moves a branch)
+      |  git merge --repo <dir> --ref <ref> [--message-file <path>]
+      |                                  ALWAYS --no-ff (one revertable commit), no strategy
+      |                                  options, no squash; refuses a dirty tree or a merge in
+      |                                  progress. On conflict: lists the paths, commits nothing
+      |  git merge --repo <dir> --abort   undo an in-progress merge (refuses when there is none)
       |  git show  --repo <dir> --ref <ref> --path <relpath> [--out <file>]
       |                                  print the file content at <ref> (or write to <file>)
       |  git log   --repo <dir> [--grep P] [--co-author P] [--author P] [--committer P]
@@ -139,10 +155,12 @@ object Git {
       |Multiple message-patterns (--grep + --co-author) must ALL match. Because the tool caps and
       |formats, it needs no `| head` — so `Bash(tt git log *)` stays allowlist-safe (SM217).
       |
-      |Not on the tool, by design: reset, rebase, merge, --force, clean — the verbs that can
-      |destroy work git cannot give back stay off entirely. `rm` IS here, and is the one
-      |exception: it is bounded to files with a committed copy, so what it removes is always
-      |restorable. That, not the absence of every destructive verb, is why allowlisting
+      |Not on the tool, by design: reset, rebase, --force, clean — the verbs that can
+      |destroy work git cannot give back stay off entirely, and so does an UNBOUNDED merge.
+      |Two bounded exceptions are here. `rm` is bounded to files with a committed copy, so
+      |what it removes is always restorable. `merge` refuses a dirty tree, is always --no-ff
+      |(one commit, undone by revert -m 1), and stops before committing on a conflict, where
+      |--abort restores the pre-merge state exactly. That, not the absence of every destructive verb, is why allowlisting
       |`tt git` is defensible — and it is why a grant of `Bash(tt git *)` should still be
       |made deliberately rather than assumed harmless (it also covers commit and push).
       |For read-only work prefer the narrow grants: `Bash(tt git show *)`, `Bash(tt git log *)`,
@@ -177,7 +195,12 @@ object Git {
         |  tt git log   --repo <dir> [--grep P] [--co-author P] [--author P] [--committer P] [--since D] [--limit N] [--path <relpath>]...   (read-only search)
         |  tt git diff  --repo <dir> [--ref <ref>] [--ref2 <ref>] [--staged] [--stat] [--path <relpath>]... [--limit N]   (READ-ONLY, capped)
         |  tt git rm    --repo <dir> --path <relpath>...   (TRACKED files only, staged not committed)
-        |safe subset: add/commit/push/pull(--ff-only)/fetch/show/log/diff/rm (no reset/rebase/force/clean/merge);
+        |  tt git push  --repo <dir> [--remote <name>]... --refspec <src:dst>   (fast-forward only)
+        |  tt git fetch --repo <dir> [--remote <name>] --pr N [--pr N]...   (PR heads into prN)
+        |  tt git branch --repo <dir> --new <name> --from <ref>   (clean tree, new name only)
+        |  tt git merge --repo <dir> (--ref <ref> [--message-file <path>] | --abort)   (always --no-ff)
+        |safe subset: add/commit/push/pull(--ff-only)/fetch/show/log/diff/rm/branch/merge
+        |  (no reset/rebase/force/clean; merge is --no-ff on a clean tree only);
         |  rm takes only TRACKED, non-directory, literal paths -- git keeps a recoverable copy of every one.""".stripMargin)
     sys.exit(2)
 
@@ -198,6 +221,8 @@ object Git {
       case "log"    :: rest => log(rest)
       case "rm"     :: rest => rm(rest)
       case "diff"   :: rest => diff(rest)
+      case "branch" :: rest => branch(rest)
+      case "merge"  :: rest => merge(rest)
       case _                => usage()
 
   private def commit(args: List[String]): Unit =
@@ -301,28 +326,151 @@ object Git {
   /** Parsed `push` arguments. A case class, not a tuple: the flag set is open-ended now, and a tuple
     * that grew a slot would silently re-bind every existing destructuring rather than failing to
     * compile. */
-  final case class PushArgs(repo: Option[String], remotes: Vector[String], tags: Boolean)
+  final case class PushArgs(repo: Option[String], remotes: Vector[String], tags: Boolean,
+      refspec: Option[String] = None)
 
   def parsePushArgs(args: List[String]): PushArgs =
     @annotation.tailrec
-    def go(r: List[String], repo: Option[String], remotes: Vector[String], tags: Boolean): PushArgs =
+    def go(r: List[String], p: PushArgs): PushArgs =
       r match
-        case Nil                  => PushArgs(repo, remotes, tags)
-        case "--repo" :: v :: t   => go(t, Some(v), remotes, tags)
-        case "--remote" :: v :: t => go(t, repo, remotes :+ v, tags)
-        case "--tags" :: t        => go(t, repo, remotes, true)
-        case other :: _           => fail(s"unexpected/incomplete argument '$other' (usage: tt git push --repo <dir> [--remote <name>]... [--tags])")
-    go(args, None, Vector.empty, false)
+        case Nil                   => p
+        case "--repo" :: v :: t    => go(t, p.copy(repo = Some(v)))
+        case "--remote" :: v :: t  => go(t, p.copy(remotes = p.remotes :+ v))
+        case "--tags" :: t         => go(t, p.copy(tags = true))
+        case "--refspec" :: v :: t => go(t, p.copy(refspec = Some(v)))
+        case other :: _            => fail(s"unexpected/incomplete argument '$other' (usage: tt git push --repo <dir> [--remote <name>]... [--tags] [--refspec <src:dst>])")
+    go(args, PushArgs(None, Vector.empty, false))
+
+  /** Validate a `--refspec src:dst` for push. PURE. Left = the reason it is refused. A leading `+` is git's
+    * per-ref FORCE, so it is refused like `--force`; wildcards and deletions (`:dst`, empty src) are out of
+    * scope, because each one can touch refs the caller did not name. What is left is one local ref pushed
+    * to one remote branch under another name, fast-forward only (git refuses a non-FF update unforced). */
+  def checkRefspec(s: String): Either[String, (String, String)] =
+    if s.startsWith("+") then Left(s"refusing '$s': a leading '+' forces the update (no force on this tool)")
+    else if s.exists("*?[]".contains(_)) then Left(s"refusing '$s': wildcards push refs you did not name")
+    else s.split(":", -1).toList match
+      case src :: dst :: Nil if src.nonEmpty && dst.nonEmpty => Right((src, dst))
+      case _ :: "" :: Nil | "" :: _ :: Nil => Left(s"refusing '$s': an empty side deletes or is ambiguous")
+      case _ => Left(s"refusing '$s': expected exactly one src:dst pair")
 
   // push as a standalone verb: send ALREADY-committed work to one or more remotes without making a commit
   // first. Before this the only way to reach a push was `tt git commit --push`, so syncing a second remote
-  // meant raw git.
+  // meant raw git. --refspec src:dst lands a local branch under ANOTHER name (the PR-batch flow: a sandbox
+  // `easy-batch` pushed to `master`, issue 261129), still fast-forward only.
   private def push(args: List[String]): Unit =
     val parsed = parsePushArgs(args)
     val repoStr = parsed.repo.getOrElse(fail("--repo required"))
     val repo = os.Path(repoStr, os.pwd)
     if !os.exists(repo / ".git") && run(repo, "rev-parse", "--git-dir")._1 != 0 then fail(s"not a git repo: $repo")
-    pushTo(repo, parsed.remotes, None, parsed.tags)
+    parsed.refspec match
+      case None => pushTo(repo, parsed.remotes, None, parsed.tags)
+      case Some(rs) =>
+        val (src, dst) = checkRefspec(rs).fold(fail, identity)
+        if parsed.tags then fail("--tags cannot be combined with --refspec (push the tags in a separate call)")
+        val remotes = if parsed.remotes.nonEmpty then parsed.remotes else Vector(defaultRemote(repo))
+        for r <- remotes do
+          val (pc, pout) = run(repo, "push", r, s"$src:$dst")
+          if pc != 0 then fail(s"git push $r $src:$dst failed:\n$pout")
+          println(s"pushed $src to $r/$dst" + (if pout.nonEmpty then s"\n$pout" else ""))
+
+  // ---- PR batch-merging in a sandbox clone (issue 261129-git-merge-pr-verbs) ----------------------------
+  // Shared refusals. A DIRTY tree means tracked changes (staged or not); untracked files are ignored on
+  // purpose, since a scratch commit-message file in the clone must not block a merge. git itself refuses a
+  // merge or switch that would overwrite an untracked file, so nothing untracked can be lost either way.
+  private def dirtyTracked(repo: os.Path): String =
+    run(repo, "status", "--porcelain", "--untracked-files=no")._2
+
+  private def mergeInProgress(repo: os.Path): Boolean =
+    run(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD")._1 == 0
+
+  private def conflictedPaths(repo: os.Path): Vector[String] =
+    run(repo, "diff", "--name-only", "--diff-filter=U")._2.linesIterator.filter(_.nonEmpty).toVector
+
+  final case class BranchArgs(repo: Option[String], name: Option[String], from: Option[String])
+
+  def parseBranchArgs(args: List[String]): BranchArgs =
+    @annotation.tailrec
+    def go(r: List[String], b: BranchArgs): BranchArgs =
+      r match
+        case Nil                 => b
+        case "--repo" :: v :: t  => go(t, b.copy(repo = Some(v)))
+        case "--new" :: v :: t   => go(t, b.copy(name = Some(v)))
+        case "--from" :: v :: t  => go(t, b.copy(from = Some(v)))
+        case other :: _          => fail(s"unexpected/incomplete argument '$other' (usage: tt git branch --repo <dir> --new <name> --from <ref>)")
+    go(args, BranchArgs(None, None, None))
+
+  // branch: create AND switch to a new branch at <ref>. Never moves or deletes an existing branch: an
+  // existing name is refused (git switch -c refuses it too, but the tool says why before git does).
+  private def branch(args: List[String]): Unit =
+    val p = parseBranchArgs(args)
+    val repo = os.Path(p.repo.getOrElse(fail("--repo required")), os.pwd)
+    val name = p.name.getOrElse(fail("--new <name> required"))
+    val from = p.from.getOrElse(fail("--from <ref> required"))
+    if !os.exists(repo / ".git") && run(repo, "rev-parse", "--git-dir")._1 != 0 then fail(s"not a git repo: $repo")
+    val dirty = dirtyTracked(repo)
+    if dirty.nonEmpty then fail(s"refusing: the working tree has uncommitted tracked changes:\n$dirty")
+    if run(repo, "rev-parse", "-q", "--verify", s"refs/heads/$name")._1 == 0 then
+      fail(s"refusing: branch '$name' already exists (this verb never moves a branch)")
+    val (c, out) = run(repo, "switch", "-c", name, from)
+    if c != 0 then fail(s"git switch -c $name $from failed:\n$out")
+    println(s"on new branch $name at ${run(repo, "rev-parse", "--short", "HEAD")._2} (from $from)")
+
+  final case class MergeArgs(repo: Option[String], ref: Option[String], messageFile: Option[String], abort: Boolean)
+
+  def parseMergeArgs(args: List[String]): MergeArgs =
+    @annotation.tailrec
+    def go(r: List[String], m: MergeArgs): MergeArgs =
+      r match
+        case Nil                        => m
+        case "--repo" :: v :: t         => go(t, m.copy(repo = Some(v)))
+        case "--ref" :: v :: t          => go(t, m.copy(ref = Some(v)))
+        case "--message-file" :: v :: t => go(t, m.copy(messageFile = Some(v)))
+        case "--abort" :: t             => go(t, m.copy(abort = true))
+        case other :: _                 => fail(s"unexpected/incomplete argument '$other' (usage: tt git merge --repo <dir> (--ref <ref> [--message-file <path>] | --abort))")
+    go(args, MergeArgs(None, None, None, false))
+
+  // merge: ALWAYS --no-ff, so every merge is ONE commit that `git revert -m 1` undoes; never a strategy
+  // option (-X ours/theirs), never squash. Refuses a dirty tree and a merge already in progress, so no
+  // uncommitted work is ever at stake. A conflict stops BEFORE committing: the conflicted paths are listed
+  // and the tree is left as it is, to resolve (then `tt git commit`) or to undo with `merge --abort`.
+  private def merge(args: List[String]): Unit =
+    val p = parseMergeArgs(args)
+    val repo = os.Path(p.repo.getOrElse(fail("--repo required")), os.pwd)
+    if !os.exists(repo / ".git") && run(repo, "rev-parse", "--git-dir")._1 != 0 then fail(s"not a git repo: $repo")
+    if p.abort then
+      if p.ref.nonEmpty || p.messageFile.nonEmpty then fail("--abort takes no --ref or --message-file")
+      if !mergeInProgress(repo) then fail("refusing: no merge in progress, nothing to abort")
+      val (c, out) = run(repo, "merge", "--abort")
+      if c != 0 then fail(s"git merge --abort failed:\n$out")
+      println(s"merge aborted; HEAD back at ${run(repo, "rev-parse", "--short", "HEAD")._2}")
+    else
+      val ref = p.ref.getOrElse(fail("--ref <ref> required (or --abort)"))
+      if mergeInProgress(repo) then fail("refusing: a merge is already in progress (resolve and commit, or --abort)")
+      val dirty = dirtyTracked(repo)
+      if dirty.nonEmpty then fail(s"refusing: the working tree has uncommitted tracked changes:\n$dirty")
+      val msgArgs = p.messageFile match
+        case Some(f) =>
+          val mf = os.Path(f, os.pwd)
+          if !os.exists(mf) then fail(s"message file not found: $mf")
+          if os.read(mf).trim.isEmpty then fail(s"message file is empty: $mf")
+          Seq("-F", mf.toString)
+        case None => Seq.empty
+      // --no-edit ALWAYS: an editor would hang a non-interactive caller; with -F the file IS the message
+      val headBefore = run(repo, "rev-parse", "HEAD")._2
+      val (c, out) = run(repo, (Seq("merge", "--no-ff", "--no-edit") ++ msgArgs :+ ref)*)
+      val headAfter = run(repo, "rev-parse", "HEAD")._2
+      // exit 0 with HEAD unmoved = <ref> was already contained: say so, never report a merge that did not happen
+      if c == 0 && headAfter == headBefore then println(s"nothing to merge: $ref is already contained in HEAD")
+      else if c == 0 then
+        println(s"merged $ref as ${headAfter.take(9)}" + (if out.nonEmpty then s"\n$out" else ""))
+      else if mergeInProgress(repo) then
+        val conflicts = conflictedPaths(repo)
+        System.err.println(s"git: merge of $ref STOPPED on conflicts, nothing committed:")
+        conflicts.foreach(c => System.err.println(s"  conflict: $c"))
+        System.err.println(s"resolve, then: tt git commit --repo $repo --message-file <path> --add <path>...")
+        System.err.println(s"or undo:       tt git merge --repo $repo --abort")
+        sys.exit(1)
+      else fail(s"git merge --no-ff $ref failed:\n$out")
 
   // pull is FF-ONLY: it never creates a merge commit, runs merge hooks, or leaves conflicts — it either
   // fast-forwards or fails loudly, so it stays inside the safe (non-destructive, non-interactive) subset.
@@ -334,17 +482,24 @@ object Git {
 
   /** Parsed `fetch` arguments. Pure and public for the same reason as PushArgs: the co-located tests
     * exercise the argv path directly, remotes kept in the order given with duplicates preserved. */
-  final case class FetchArgs(repo: Option[String], remotes: Vector[String])
+  final case class FetchArgs(repo: Option[String], remotes: Vector[String], prs: Vector[Int] = Vector.empty)
 
   def parseFetchArgs(args: List[String]): FetchArgs =
     @annotation.tailrec
-    def go(r: List[String], repo: Option[String], remotes: Vector[String]): FetchArgs =
+    def go(r: List[String], f: FetchArgs): FetchArgs =
       r match
-        case Nil                  => FetchArgs(repo, remotes)
-        case "--repo" :: v :: t   => go(t, Some(v), remotes)
-        case "--remote" :: v :: t => go(t, repo, remotes :+ v)
-        case other :: _           => fail(s"unexpected/incomplete argument '$other' (usage: tt git fetch --repo <dir> [--remote <name>]...)")
-    go(args, None, Vector.empty)
+        case Nil                  => f
+        case "--repo" :: v :: t   => go(t, f.copy(repo = Some(v)))
+        case "--remote" :: v :: t => go(t, f.copy(remotes = f.remotes :+ v))
+        case "--pr" :: v :: t     =>
+          go(t, f.copy(prs = f.prs :+ v.toIntOption.filter(_ > 0).getOrElse(fail(s"--pr needs a positive PR number, got '$v'"))))
+        case other :: _           => fail(s"unexpected/incomplete argument '$other' (usage: tt git fetch --repo <dir> [--remote <name>]... [--pr N]...)")
+    go(args, FetchArgs(None, Vector.empty))
+
+  /** The refspec that fetches GitHub PR N into local branch prN. No leading '+': git then refuses to move
+    * an existing prN that the new head does not fast-forward (a force-pushed PR), instead of silently
+    * replacing what was reviewed. PURE, public for the tests. */
+  def prRefspec(n: Int): String = s"pull/$n/head:pr$n"
 
   // The remote a bare `git fetch` would contact: the current branch's configured remote, falling back
   // to origin (git's own documented default). Resolved HERE so fetch can pass it EXPLICITLY and the
@@ -383,14 +538,22 @@ object Git {
     val repo = os.Path(repoStr, os.pwd)
     if !os.exists(repo / ".git") && run(repo, "rev-parse", "--git-dir")._1 != 0 then fail(s"not a git repo: $repo")
     val remotes = if parsed.remotes.nonEmpty then parsed.remotes else Vector(defaultRemote(repo))
-    for r <- remotes do
-      val (c, out) = run(repo, "fetch", r)
-      if c != 0 then fail(s"git fetch $r failed:\n$out")
-      if out.isEmpty then println(s"fetch $r: no new refs${upstreamSync(repo, r)}")
-      else println(s"fetch $r:\n$out")
-    val known = run(repo, "remote")._2.linesIterator.filter(_.nonEmpty).toVector
-    val unfetched = known.filterNot(remotes.contains)
-    if unfetched.nonEmpty then println(s"(not fetched: ${unfetched.mkString(", ")})")
+    if parsed.prs.nonEmpty then
+      if remotes.size != 1 then fail("--pr takes at most one --remote (the forge the PRs live on)")
+      val r = remotes.head
+      val (c, out) = run(repo, ("fetch" +: r +: parsed.prs.map(prRefspec))*)
+      if c != 0 then fail(s"git fetch $r ${parsed.prs.map(prRefspec).mkString(" ")} failed:\n$out")
+      for n <- parsed.prs do
+        println(s"pr$n <- $r pull/$n/head @ ${run(repo, "rev-parse", "--short", s"refs/heads/pr$n")._2}")
+    else
+      for r <- remotes do
+        val (c, out) = run(repo, "fetch", r)
+        if c != 0 then fail(s"git fetch $r failed:\n$out")
+        if out.isEmpty then println(s"fetch $r: no new refs${upstreamSync(repo, r)}")
+        else println(s"fetch $r:\n$out")
+      val known = run(repo, "remote")._2.linesIterator.filter(_.nonEmpty).toVector
+      val unfetched = known.filterNot(remotes.contains)
+      if unfetched.nonEmpty then println(s"(not fetched: ${unfetched.mkString(", ")})")
 
   // show is READ-ONLY: extract a file's content at a ref (the allowlist-clean replacement for
   // redirecting `git show ref:path` into a file). It does NOT use the shared run() helper because

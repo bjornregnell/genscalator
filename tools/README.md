@@ -724,7 +724,21 @@ git show   --repo <dir> --ref <ref> --path <relpath> [--out <file>]   # READ-ONL
 git log    --repo <dir> [--grep P] [--co-author P] [--author P] [--committer P] [--since D] [--limit N] [--path <relpath>]...  # READ-ONLY search
 git diff   --repo <dir> [--ref <ref>] [--ref2 <ref>] [--staged] [--stat] [--path <relpath>]... [--limit N]  # READ-ONLY, capped
 git rm     --repo <dir> --path <relpath>...              # TRACKED files only, staged not committed
+git fetch  --repo <dir> [--remote <name>] --pr N [--pr N]...   # PR heads into local branches prN
+git branch --repo <dir> --new <name> --from <ref>         # create + switch; clean tree, new name only
+git merge  --repo <dir> --ref <ref> [--message-file <path>]   # ALWAYS --no-ff; clean tree only
+git merge  --repo <dir> --abort                           # undo an in-progress merge
+git push   --repo <dir> [--remote <name>]... --refspec <src:dst>  # local src to remote dst, FF only
 ```
+**PR batch-merging** (issue 261129-git-merge-pr-verbs) in a throwaway sandbox clone is typed end to end:
+`fetch --pr` pulls `pull/N/head` into `prN` without a leading `+`, so a force-pushed PR cannot silently
+replace what was reviewed; `branch` starts the batch; `merge` is the BOUNDED merge — it refuses a dirty
+tree (tracked changes; untracked scratch files are fine) or a merge already in progress, is always
+`--no-ff` with `--no-edit` (one commit per PR, undone by `git revert -m 1`), takes no strategy options and
+never squashes, and on a conflict lists the conflicted paths and commits nothing (resolve, then `tt git
+commit`; or `merge --abort`, which restores the pre-merge state exactly). `push --refspec batch:master`
+lands the batch; a leading `+`, wildcards and empty sides (deletions) are refused, and git refuses a
+non-fast-forward update unforced.
 **`diff`** is READ-ONLY and CAPPED (`--limit`, default 200) with truncation always announced, so it never
 wants a `| head` — the pipe is what trips the guard, and a tool that needs one cannot be allowlisted. It
 closes the most-cited gap in this toolbox: with no typed diff, "what did that commit change" forced either
@@ -733,7 +747,7 @@ Modes: no ref = all uncommitted work (`diff HEAD`); `--staged` = index only; `--
 itself changed (via `show`, so a root commit works where `A~1 A` would fail); `--ref A --ref2 B` = between
 two refs. `--path` (repeatable) narrows, `--stat` gives the summary alone. `--staged` with `--ref` is
 rejected rather than silently ignored.
-Exposes only verbs that cannot lose data — no reset/rebase/merge/clean/`--force`. **`rm` is the one
+Exposes only verbs that cannot lose data — no reset/rebase/clean/`--force`, and no unbounded merge. **`rm` is the one
 destructive verb, and it is safe by CONSTRUCTION rather than by care**: it removes only files git already
 has a committed copy of, so every removal is recoverable with a checkout. It refuses untracked files
 (nothing to restore them from), directories, globs, absolute paths and `..`; it validates every path
