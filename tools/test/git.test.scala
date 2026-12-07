@@ -346,6 +346,70 @@ class GitLogSuite extends munit.FunSuite:
     finally TestFs.removeAllForce(work)
   }
 
+  // Issue 261101: the window must EXCLUDE, not only parse, and a bare date must mean midnight. The
+  // "day ten early" commit is at 00:30, so an unpinned --since 2026-09-10 (git: that date at the
+  // CURRENT time of day) would drop it whenever the suite runs after 00:30.
+  test("log --since/--until is a window, bare dates mean 00:00, and each row carries its date") {
+    val work = os.temp.dir(prefix = "ttgit-")
+    try
+      val repo = work / "repo"
+      initRepo(repo)
+      def dated(name: String, when: String, msg: String): Unit =
+        os.write.over(repo / name, msg)
+        os.proc("git", "add", name).call(cwd = repo)
+        os.proc("git", "commit", "-m", msg).call(cwd = repo,
+          env = Map("GIT_AUTHOR_DATE" -> when, "GIT_COMMITTER_DATE" -> when))
+      dated("a.txt", "2026-09-09T12:00:00", "day nine")
+      dated("b.txt", "2026-09-10T00:30:00", "day ten early")
+      dated("c.txt", "2026-09-11T12:00:00", "day eleven")
+      val out = captureOut(Git.dispatch("log", "--repo", repo.toString, "--since", "2026-09-10", "--until", "2026-09-11"))
+      assert(clue(out).contains("day ten early"))
+      assert(!clue(out).contains("day nine"))
+      assert(!clue(out).contains("day eleven"))
+      assert(clue(out).contains("\t2026-09-10\t"))
+      assert(clue(out).contains("=== 1 commit(s)"))
+    finally TestFs.removeAllForce(work)
+  }
+
+  test("pinBareDate pins only a bare YYYY-MM-DD") {
+    assertEquals(Git.pinBareDate("2026-09-10"), "2026-09-10 00:00:00")
+    assertEquals(Git.pinBareDate("2 weeks ago"), "2 weeks ago")
+    assertEquals(Git.pinBareDate("2026-09-10 18:00"), "2026-09-10 18:00")
+    assertEquals(Git.parseLogArgs(List("--repo", "r", "--until", "2026-01-02")).until, Some("2026-01-02"))
+  }
+
+// Issue 261113: relative paths resolve against --repo, not the cwd. The suite's cwd is never the temp
+// repo, so a relative --message-file that works here can only have been read from under --repo.
+class GitRepoRelativePathSuite extends munit.FunSuite:
+  import GitTestIo.*
+
+  test("commit reads a relative --message-file from under --repo, and show --out writes there") {
+    val work = os.temp.dir(prefix = "ttgit-")
+    try
+      val repo = work / "repo"
+      initRepo(repo)
+      assertNotEquals(os.pwd, repo)
+      os.write(repo / "tmp" / "msg.txt", "repo-relative message\n", createFolders = true)
+      os.write(repo / "a.txt", "a\n")
+      captureOut(Git.dispatch("commit", "--repo", repo.toString, "--message-file", "tmp/msg.txt", "--add", "a.txt"))
+      assertEquals(os.proc("git", "log", "-1", "--format=%s").call(cwd = repo).out.trim(), "repo-relative message")
+
+      val rep = captureOut(Git.dispatch("show", "--repo", repo.toString, "--ref", "HEAD", "--path", "a.txt", "--out", "tmp/a-at-head.txt"))
+      assertEquals(os.read(repo / "tmp" / "a-at-head.txt"), "a\n")
+      assert(clue(rep).contains((repo / "tmp" / "a-at-head.txt").toString))
+    finally TestFs.removeAllForce(work)
+  }
+
+  test("inputPath keeps absolute paths and prefers the repo-relative reading") {
+    val work = os.temp.dir(prefix = "ttgit-")
+    try
+      val repo = work / "repo"
+      os.makeDir.all(repo)
+      assertEquals(Git.inputPath(repo, (work / "x.txt").toString, "f"), work / "x.txt")
+      assertEquals(Git.inputPath(repo, "tmp/never.txt", "f"), repo / "tmp" / "never.txt")
+    finally TestFs.removeAllForce(work)
+  }
+
 // PR batch-merging (issue 261129-git-merge-pr-verbs): replay the sandbox flow end-to-end against a bare
 // "forge" whose PR heads live under refs/pull/N/head, exactly where GitHub serves them. Only success paths
 // go through dispatch (a refusal calls sys.exit); the refusal RULES that are pure are tested directly.

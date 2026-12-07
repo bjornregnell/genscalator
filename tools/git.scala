@@ -28,9 +28,9 @@
 //     READ-ONLY: print the file content at <ref> (byte-exact) to stdout, or write it to <file> with
 //     --out. This replaces the un-allowlistable shell pattern of redirecting `git show <ref>:<path>`
 //     into a file (redirect + general git surface), e.g. for PR review of a file at a base ref.
-//   tt git log --repo <dir> [--grep P] [--co-author P] [--author P] [--committer P] [--since D] [--limit N]
-//            [--path <relpath>]...
-//     READ-ONLY commit-log search: capped + tab-formatted (<short-sha>\t<author-email>\t<subject>), so it
+//   tt git log --repo <dir> [--grep P] [--co-author P] [--author P] [--committer P] [--since D] [--until D]
+//            [--limit N] [--path <relpath>]...
+//     READ-ONLY commit-log search: capped + tab-formatted (<short-sha>\t<date>\t<author-email>\t<subject>), so it
 //     needs no `| head` and `Bash(tt git log *)` stays allowlist-safe. --co-author greps the Co-Authored-By
 //     trailer (forge contributor attribution). --path keeps only commits that TOUCHED the given repo-root-
 //     relative path(s), passed to git after a `--` separator so a path is never read as a ref (issue 038).
@@ -78,7 +78,7 @@ object Git {
       |  git show  --repo <dir> --ref <ref> --path <relpath> [--out <file>]
       |                                  print the file content at <ref> (or write to <file>)
       |  git log   --repo <dir> [--grep P] [--co-author P] [--author P] [--committer P]
-      |            [--since D] [--limit N] [--path <relpath>]...
+      |            [--since D] [--until D] [--limit N] [--path <relpath>]...
       |                                  READ-ONLY commit-log search, capped + tab-formatted
       |                                  (so no `| head` is ever needed)
       |  git diff  --repo <dir> [--ref <ref>] [--ref2 <ref>] [--staged] [--stat]
@@ -95,7 +95,10 @@ object Git {
       |                                  files — git has nothing to restore those from
       |Flags (commit):
       |  --repo <dir>                    the git repository to operate on (required)
-      |  --message-file <path>           file holding the commit message (required, non-empty)
+      |  --message-file <path>           file holding the commit message (required, non-empty).
+      |                                  A relative path is relative to --repo, like --add and
+      |                                  --path (so tmp/msg.txt means <repo>/tmp/msg.txt); a file
+      |                                  found only under the cwd is used with a printed note
       |  --add <pathspec>                stage this path before committing (repeatable);
       |                                  nothing is staged implicitly — never `git add -A`
       |  --push                          push after a successful commit
@@ -130,7 +133,8 @@ object Git {
       |  --repo <dir>                    the git repository to read from (required)
       |  --ref <ref>                     any commit-ish: HEAD, a branch, a tag, a SHA (required)
       |  --path <relpath>                the file's path relative to the repo root (required)
-      |  --out <file>                    write the content to <file> instead of stdout
+      |  --out <file>                    write the content to <file> instead of stdout (a relative
+      |                                  <file> is relative to --repo; the report prints the path)
       |show is READ-ONLY (never mutates the repo) and byte-exact: content goes to stdout
       |untouched, so redirecting or --out reproduces the file at that ref precisely. On a
       |bad ref or path it exits non-zero with git's error — never a partial/empty success.
@@ -143,14 +147,19 @@ object Git {
       |                                  (what forges attribute contributors from)
       |  --author P / --committer P      filter by author / committer (name or email regex)
       |  --since D                       only commits more recent than D (e.g. 2026-07-01, "2 weeks ago")
-      |  --limit N                       cap the output at N commits (default 50)
+      |  --until D                       only commits older than D. A bare YYYY-MM-DD in --since or
+      |                                  --until means 00:00 local time that day (git alone would use
+      |                                  the current time of day), so --since D --until D+1 is day D
+      |  --limit N                      cap the output at N commits (default 50)
       |  --path <relpath>                only commits that TOUCHED this path (repeatable; a commit
       |                                  matching ANY given path is kept). Relative to the repo
       |                                  root, like show --path; passed to git after a `--`
       |                                  separator, so a path can never be mistaken for a ref or
       |                                  flag. A path no commit touched yields (no matching
       |                                  commits), same as any other empty result.
-      |log is READ-ONLY. Output is one commit per line, <short-sha>TAB<author-email>TAB<subject>,
+      |log is READ-ONLY. Output is one commit per line, <short-sha>TAB<date>TAB<author-email>TAB<subject>
+      |(date = author date, YYYY-MM-DD; the --since/--until window is on the commit date, which
+      |differs only for rebased or cherry-picked commits),
       |then a `=== N commit(s)` line that flags when the --limit cap was hit (no silent truncation).
       |Multiple message-patterns (--grep + --co-author) must ALL match. Because the tool caps and
       |formats, it needs no `| head` — so `Bash(tt git log *)` stays allowlist-safe (SM217).
@@ -192,7 +201,7 @@ object Git {
         |  tt git pull  --repo <dir>   (fast-forward only)
         |  tt git fetch --repo <dir> [--remote <name>]...
         |  tt git show  --repo <dir> --ref <ref> --path <relpath> [--out <file>]   (read-only)
-        |  tt git log   --repo <dir> [--grep P] [--co-author P] [--author P] [--committer P] [--since D] [--limit N] [--path <relpath>]...   (read-only search)
+        |  tt git log   --repo <dir> [--grep P] [--co-author P] [--author P] [--committer P] [--since D] [--until D] [--limit N] [--path <relpath>]...   (read-only search)
         |  tt git diff  --repo <dir> [--ref <ref>] [--ref2 <ref>] [--staged] [--stat] [--path <relpath>]... [--limit N]   (READ-ONLY, capped)
         |  tt git rm    --repo <dir> --path <relpath>...   (TRACKED files only, staged not committed)
         |  tt git push  --repo <dir> [--remote <name>]... --refspec <src:dst>   (fast-forward only)
@@ -246,7 +255,7 @@ object Git {
 
     val repo = os.Path(repoStr, os.pwd)
     if !os.exists(repo / ".git") && run(repo, "rev-parse", "--git-dir")._1 != 0 then fail(s"not a git repo: $repo")
-    val msgFile = os.Path(msgStr, os.pwd)
+    val msgFile = inputPath(repo, msgStr, "--message-file")
     if !os.exists(msgFile) then fail(s"message file not found: $msgFile")
     if os.read(msgFile).trim.isEmpty then fail(s"message file is empty: $msgFile")
 
@@ -450,7 +459,7 @@ object Git {
       if dirty.nonEmpty then fail(s"refusing: the working tree has uncommitted tracked changes:\n$dirty")
       val msgArgs = p.messageFile match
         case Some(f) =>
-          val mf = os.Path(f, os.pwd)
+          val mf = inputPath(repo, f, "--message-file")
           if !os.exists(mf) then fail(s"message file not found: $mf")
           if os.read(mf).trim.isEmpty then fail(s"message file is empty: $mf")
           Seq("-F", mf.toString)
@@ -585,7 +594,7 @@ object Git {
     val bytes = res.out.bytes
     outOpt match
       case Some(o) =>
-        val outFile = os.Path(o, os.pwd)
+        val outFile = os.Path(o, repo)   // relative to --repo, like --path (issue 261113); the report names it
         os.write.over(outFile, bytes, createFolders = true)
         println(s"wrote ${bytes.length} bytes from $ref:$relpath to $outFile")
       case None =>
@@ -687,43 +696,72 @@ object Git {
 
   // log is READ-ONLY: search/scan the commit log with typed filters, CAPPED and tab-formatted so it never
   // needs a `| head` pipe (which trips guardcheck) — the raw-git reflex a missing typed shape used to force
-  // (SM217). One commit per line: `<short-sha>\t<author-email>\t<subject>`; a trailing count line makes the
+  // (SM217). One commit per line: `<short-sha>\t<date>\t<author-email>\t<subject>`; a trailing count line makes the
   // cap visible (no silent truncation). --co-author greps the Co-Authored-By trailer (what forges attribute
   // contributors from); multiple message-patterns (--grep/--co-author) must ALL match (git --all-match).
   // --path keeps only commits that TOUCHED the given repo-root-relative path(s) (repeatable; a commit
   // matching ANY path is kept), passed to git after a `--` separator so a path that happens to name a
   // ref or look like a flag is never parsed as one (issue 038).
-  private def log(args: List[String]): Unit =
+  // Issue 261113: ONE base for every relative path a tt git verb takes, and that base is --repo (git
+  // runs there, so --add and --path already were). An absolute path is used as given. For an INPUT
+  // file, a caller who relied on the old cwd-relative reading is not broken silently: if the path is
+  // missing under --repo but exists under the cwd, the cwd file is used and a one-line note says so.
+  def inputPath(repo: os.Path, p: String, what: String): os.Path =
+    val inRepo = os.Path(p, repo)
+    val inCwd  = os.Path(p, os.pwd)
+    if !os.exists(inRepo) && inCwd != inRepo && os.exists(inCwd) then
+      System.err.println(s"git: note: $what '$p' is not under --repo; using $inCwd (relative to the current directory)")
+      inCwd
+    else inRepo
+
+  final case class LogArgs(repo: Option[String] = None, greps: Vector[String] = Vector.empty,
+      author: Option[String] = None, committer: Option[String] = None, since: Option[String] = None,
+      until: Option[String] = None, paths: Vector[String] = Vector.empty, limit: Int = 50)
+
+  def parseLogArgs(args: List[String]): LogArgs =
     @annotation.tailrec
-    def parse(r: List[String], repo: Option[String], greps: Vector[String], author: Option[String],
-        committer: Option[String], since: Option[String], paths: Vector[String], limit: Int)
-        : (String, Vector[String], Option[String], Option[String], Option[String], Vector[String], Int) =
+    def go(r: List[String], a: LogArgs): LogArgs =
       r match
-        case Nil                     => (repo.getOrElse(fail("--repo required")), greps, author, committer, since, paths, limit)
-        case "--repo" :: v :: t      => parse(t, Some(v), greps, author, committer, since, paths, limit)
-        case "--grep" :: v :: t      => parse(t, repo, greps :+ v, author, committer, since, paths, limit)
-        case "--co-author" :: v :: t => parse(t, repo, greps :+ s"[Cc]o-[Aa]uthored-[Bb]y:.*$v", author, committer, since, paths, limit)
-        case "--author" :: v :: t    => parse(t, repo, greps, Some(v), committer, since, paths, limit)
-        case "--committer" :: v :: t => parse(t, repo, greps, author, Some(v), since, paths, limit)
-        case "--since" :: v :: t     => parse(t, repo, greps, author, committer, Some(v), paths, limit)
-        case "--path" :: v :: t      => parse(t, repo, greps, author, committer, since, paths :+ v, limit)
+        case Nil                     => a
+        case "--repo" :: v :: t      => go(t, a.copy(repo = Some(v)))
+        case "--grep" :: v :: t      => go(t, a.copy(greps = a.greps :+ v))
+        case "--co-author" :: v :: t => go(t, a.copy(greps = a.greps :+ s"[Cc]o-[Aa]uthored-[Bb]y:.*$v"))
+        case "--author" :: v :: t    => go(t, a.copy(author = Some(v)))
+        case "--committer" :: v :: t => go(t, a.copy(committer = Some(v)))
+        case "--since" :: v :: t     => go(t, a.copy(since = Some(v)))
+        case "--until" :: v :: t     => go(t, a.copy(until = Some(v)))
+        case "--path" :: v :: t      => go(t, a.copy(paths = a.paths :+ v))
         case "--limit" :: v :: t     =>
           v.toIntOption match
-            case Some(n) if n > 0 => parse(t, repo, greps, author, committer, since, paths, n)
+            case Some(n) if n > 0 => go(t, a.copy(limit = n))
             case _                => fail(s"--limit needs a positive integer, got '$v'")
-        case other :: _              => fail(s"unexpected/incomplete argument '$other' (usage: tt git log --repo <dir> [--grep P] [--co-author P] [--author P] [--committer P] [--since D] [--limit N] [--path <relpath>]...)")
-    val (repoStr, greps, author, committer, since, paths, limit) = parse(args, None, Vector.empty, None, None, None, Vector.empty, 50)
+        case other :: _              => fail(s"unexpected/incomplete argument '$other' (usage: tt git log --repo <dir> [--grep P] [--co-author P] [--author P] [--committer P] [--since D] [--until D] [--limit N] [--path <relpath>]...)")
+    go(args, LogArgs())
 
-    val repo = os.Path(repoStr, os.pwd)
+  // Issue 261101: git reads a bare date with no time as that date at the CURRENT time of day, so
+  // `--since 2026-09-11` run at 19:20 silently meant "since 19:20". A bare YYYY-MM-DD is pinned to
+  // 00:00 local time, for --since and --until alike, so `--since D --until D+1` is exactly day D.
+  // Anything else ("2 weeks ago", a value with a time) passes through unchanged.
+  val BareDate = """\d{4}-\d{2}-\d{2}""".r
+  def pinBareDate(d: String): String = d match
+    case BareDate() => s"$d 00:00:00"
+    case other      => other
+
+  private def log(args: List[String]): Unit =
+    val p = parseLogArgs(args)
+    val repo = os.Path(p.repo.getOrElse(fail("--repo required")), os.pwd)
     if !os.exists(repo / ".git") && run(repo, "rev-parse", "--git-dir")._1 != 0 then fail(s"not a git repo: $repo")
+    val (greps, limit, paths) = (p.greps, p.limit, p.paths)
 
-    // %h short-sha, %x09 TAB, %ae author-email, %s subject — a stable machine-readable row per commit.
-    val gitArgs = Vector("log", "--format=%h%x09%ae%x09%s", s"--max-count=$limit") ++
+    // %h short-sha, %ad author date (short = YYYY-MM-DD, fixed width), %ae author-email, %s subject,
+    // TAB-separated: a stable machine-readable row per commit.
+    val gitArgs = Vector("log", "--date=short", "--format=%h%x09%ad%x09%ae%x09%s", s"--max-count=$limit") ++
       (if greps.size > 1 then Vector("--all-match") else Vector.empty) ++
       greps.map(g => s"--grep=$g") ++
-      author.map(a => s"--author=$a").toVector ++
-      committer.map(c => s"--committer=$c").toVector ++
-      since.map(s => s"--since=$s").toVector ++
+      p.author.map(a => s"--author=$a").toVector ++
+      p.committer.map(c => s"--committer=$c").toVector ++
+      p.since.map(s => s"--since=${pinBareDate(s)}").toVector ++
+      p.until.map(u => s"--until=${pinBareDate(u)}").toVector ++
       // The `--` separator matters: without it a path that names a ref (a file called `main`) would be
       // parsed as a revision, silently changing WHAT the command answers. With it, paths stay paths.
       (if paths.isEmpty then Vector.empty else "--" +: paths)

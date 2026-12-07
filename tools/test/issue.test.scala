@@ -77,6 +77,14 @@ class IssueSuite extends munit.FunSuite:
     do assert(Issue.validateSlug(bad).isLeft, bad)
   }
 
+  test("validateSlug: a too-long slug is told its word count, and a leading tt- is named") {
+    val five = Issue.validateSlug("tt-verbs-ignore-unknown-flags").left.getOrElse("")
+    assert(clue(five).contains("It has 5 words, the cap is 4"))
+    assert(clue(five).contains("leading 'tt-'"))
+    assert(!clue(Issue.validateSlug("a-b-c-d-e").left.getOrElse("")).contains("tt-"))
+    assert(!clue(Issue.validateSlug("Upper").left.getOrElse("")).contains("words, the cap"))
+  }
+
   // --- minting: the UTC date, with the clock pinned ---
 
   test("utcToday is the UTC date even when the clock's zone is not UTC (both sides of midnight)") {

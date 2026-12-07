@@ -95,7 +95,15 @@ object Issue {
   /** Validate a slug for `new`: 1 to 4 lower-case kebab-case words. Pure. */
   def validateSlug(slug: String): Either[String, String] =
     if slug.matches(SlugRe) then Right(slug)
-    else Left(s"bad slug '$slug': use 1 to 4 lower-case words of letters and digits, joined by '-' (e.g. issue-identity)")
+    else
+      // Issue 261011 (bundled): say what was counted, and how to shorten, instead of only restating the rule.
+      val words = slug.split("-", -1).toVector
+      val counted =
+        if words.size > 4 && words.forall(_.matches("[a-z0-9]+")) then
+          val hint = if words.head == "tt" then s" Drop a redundant word, such as the leading 'tt-'." else " Drop a redundant word."
+          s" It has ${words.size} words, the cap is 4.$hint"
+        else ""
+      Left(s"bad slug '$slug': use 1 to 4 lower-case words of letters and digits, joined by '-' (e.g. issue-identity).$counted")
 
   /** Today's date in UTC, whatever zone the clock (and the JVM default) is in. The clock is injected
     * so tests can pin it. Deliberately NOT `tt chrono` (it has no UTC option, see issue 073). Pure

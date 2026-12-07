@@ -96,7 +96,9 @@ object TextTool:
       for (line, i) <- Lib.readUtf8(file).linesIterator.zipWithIndex if re.findFirstIn(line).isDefined do
         println(f"${i + 1}%6d: $line")
 
-    case "context" :: file :: pat :: rest => // grep -C N: matching lines with N lines of context (default 2)
+    case "context" :: file :: pat :: rest if rest.isEmpty || (rest.size == 1 && rest.head.toIntOption.exists(_ >= 0)) =>
+      // grep -C N: matching lines with N lines of context (default 2). Anything else in rest (a flag,
+      // a negative N) falls to the usage branch instead of silently becoming the default.
       Lib.requireReadableFile("text", file)
       val n = rest.headOption.flatMap(_.toIntOption).filter(_ >= 0).getOrElse(2)
       warnGrepBre(pat)
@@ -160,6 +162,10 @@ object TextTool:
         println(want.map(i => if i >= 1 && i <= f.length then f(i - 1) else "").mkString("\t"))
 
     case _ =>
+      // Issue 261011: a usage text printed after a parse failure ALWAYS exits non-zero. It used to
+      // exit 0, so `text count f re --bogus` read as success to a script. Usage stays on stdout (the
+      // house convention, AbilitySuite reads it there); the offending flag is named on stderr.
+      args.find(_.startsWith("--")).foreach(f => System.err.println(s"text: unknown flag or misplaced argument '$f'"))
       println(TextTool.ability.tagline + """
         |  text count <file> <regex>          count regex matches            (grep -c)
         |  text match <file> <regex>          print matching lines, numbered (grep -n)
@@ -167,3 +173,4 @@ object TextTool:
         |  text freq  <file> <regex>          histogram of match / group(1)  (sort|uniq -c|sort -rn)
         |  text grepr <dir> <ext[,ext2…]> <regex> [--any] [--count]  recursive search, file:line:match (grep -r --include)
         |  text cols  <file> <sep> <i...>     extract 1-based fields, tab-joined (cut/awk)""".stripMargin)
+      sys.exit(2)

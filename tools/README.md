@@ -721,7 +721,7 @@ git fetch  --repo <dir> [--remote <name>]...             # remote-tracking refs 
                                                          # names the remote it fetched, reports upstream standing
                                                          # instead of a bare "up to date", lists unfetched remotes
 git show   --repo <dir> --ref <ref> --path <relpath> [--out <file>]   # READ-ONLY: file content at a ref
-git log    --repo <dir> [--grep P] [--co-author P] [--author P] [--committer P] [--since D] [--limit N] [--path <relpath>]...  # READ-ONLY search
+git log    --repo <dir> [--grep P] [--co-author P] [--author P] [--committer P] [--since D] [--until D] [--limit N] [--path <relpath>]...  # READ-ONLY search
 git diff   --repo <dir> [--ref <ref>] [--ref2 <ref>] [--staged] [--stat] [--path <relpath>]... [--limit N]  # READ-ONLY, capped
 git rm     --repo <dir> --path <relpath>...              # TRACKED files only, staged not committed
 git fetch  --repo <dir> [--remote <name>] --pr N [--pr N]...   # PR heads into local branches prN
@@ -763,11 +763,17 @@ file's content at any commit-ish (HEAD, branch, tag, SHA) **byte-exact** to stdo
 — the allowlist-clean replacement for redirecting raw `git show ref:path` output (the redirect plus git's
 general surface blocked allowlisting, e.g. when a PR-review sub-agent needs a file at the base ref). On a bad
 ref or path it exits non-zero with git's error — never a partial/empty success. **`log`** is a READ-ONLY
-commit-log search: it caps (`--limit`, default 50) and tab-formats the output (`<short-sha>⇥<author-email>⇥<subject>`
-plus a `=== N commit(s)` line that flags when the cap was hit), so it needs no `| head` and `Bash(tt git log *)`
+commit-log search: it caps (`--limit`, default 50) and tab-formats the output (`<short-sha>⇥<date>⇥<author-email>⇥<subject>`,
+date = author date as YYYY-MM-DD, plus a `=== N commit(s)` line that flags when the cap was hit), so it needs no `| head` and `Bash(tt git log *)`
 stays allowlist-safe — `--co-author P` greps the `Co-Authored-By:` trailer forges attribute contributors from,
 and `--path <relpath>` (repeatable, issue 038) keeps only commits that TOUCHED the given repo-root-relative
-path(s), passed to git after a `--` separator so a path can never be mistaken for a ref.
+path(s), passed to git after a `--` separator so a path can never be mistaken for a ref. `--since D` and
+`--until D` give a date window (issue 261101); a bare `YYYY-MM-DD` means 00:00 local time that day, so
+`--since D --until D+1` is exactly day D (plain git would read a bare date as that date at the current
+time of day, which silently drops the morning).
+**Relative paths** in every `tt git` verb resolve against `--repo`, not the cwd (issue 261113): `--add`,
+`--path`, `--message-file` and `show --out` alike, so `--message-file tmp/msg.txt` means `<repo>/tmp/msg.txt`.
+A message file found only under the cwd is still used, with a printed note.
 **`--remote <name>`** (repeatable, with `--push`) sends the unit to a MIRROR SET in one call instead of
 one raw `git push <remote>` per extra remote — genscalator pushes github + gitlab + coursegit every unit, and
 that gap was forcing the raw-git reflex this tool exists to retire. It fails on the first remote that

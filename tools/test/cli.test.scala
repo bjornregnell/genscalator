@@ -336,8 +336,26 @@ class CliSuite extends munit.FunSuite:
     finally os.remove(f)
   }
   test("text with no args prints usage (does not crash)") {
-    val (_, out, _) = run("text")
+    val (code, out, _) = run("text")
     assert(clue(out).toLowerCase.contains("count")) // usage lists subcommands
+    assertEquals(code, 2) // issue 261011: a usage after a parse failure never exits 0
+  }
+  // Issue 261011: a wished-for flag must be refused, never dropped into a normal-looking answer.
+  test("unknown flags are refused with exit 2 and named on stderr (chrono, which, text)") {
+    val f = os.temp(contents = "0 0\n", suffix = ".txt")
+    try
+      for (cmd, name) <- Seq(
+          (Seq("chrono", "now", "--utc"), "--utc"),
+          (Seq("chrono", "report", "--bogus"), "--bogus"),
+          (Seq("which", "ls", "--bogus"), "--bogus"),
+          (Seq("text", "count", f.toString, "0", "--bogus"), "--bogus"),
+          (Seq("text", "context", f.toString, "0", "--bogus"), "--bogus")) do
+        val (code, _, err) = run(cmd.head, cmd.tail*)
+        assertEquals(code, 2, s"${cmd.mkString(" ")} should exit 2")
+        assert(clue(err).contains(name), s"${cmd.mkString(" ")} should name $name on stderr")
+      val (code, out, _) = run("text", "count", f.toString, "0")
+      assertEquals((code, out.trim), (0, "2")) // the flagless call still works
+    finally os.remove(f)
   }
   test("text grepr warns (stderr) on a grep-BRE escaped pipe — the Java-regex silent-empty footgun") {
     val d = os.temp.dir()

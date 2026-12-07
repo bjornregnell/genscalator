@@ -201,9 +201,15 @@ object WhichTool:
 
 @main def which(args: String*): Unit =
   if args.contains("--help") || args.contains("-h") then { println(WhichHelp); sys.exit(0) }
-  val names = args.filterNot(_.startsWith("--")).toVector
+  val usage = "usage: which <name> [<name> ...]   (what is this command: PATH hits, symlink chain, kind)"
+  // Issue 261011: which takes no flags besides --help, so a `--x` is refused, never dropped (it used
+  // to be filtered out silently, and the normal report came back with exit 0).
+  args.find(_.startsWith("--")).foreach { f =>
+    System.err.println(s"which: unknown flag '$f'"); println(usage); sys.exit(2)
+  }
+  val names = args.toVector
   if names.isEmpty then
-    println("usage: which <name> [<name> ...]   (what is this command: PATH hits, symlink chain, kind)")
+    println(usage)
     sys.exit(2)
   val dirs = WhichTool.pathDirs
   val exts = WhichTool.pathExts(Option(System.getenv("PATHEXT")), WhichTool.isWindows)

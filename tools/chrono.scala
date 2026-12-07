@@ -79,7 +79,18 @@ object Chrono {
       println(Help)
       sys.exit(0)
     val now = System.currentTimeMillis()
+    // Issue 261011: an unknown flag is refused, never dropped. `chrono now --utc` used to print local
+    // time with exit 0, and a session read that as "the UTC conversion is broken".
+    val Usage = "usage: chrono start [label] | stop [--think <dur>] | now | fmt <ms> | think <dur> | report"
+    def refuse(what: String): Nothing =
+      System.err.println(s"chrono: unknown flag or argument '$what'")
+      println(Usage)
+      sys.exit(2)
     args.toList match
+      case "start" :: rest if rest.exists(_.startsWith("--")) => refuse(rest.find(_.startsWith("--")).get)
+      case "stop" :: rest if rest.nonEmpty && !(rest.size == 2 && rest.head == "--think") => refuse(rest.head)
+      case ("now" | "report") :: extra :: _ => refuse(extra)
+      case ("fmt" | "think") :: _ :: extra :: _ => refuse(extra)
       case "start" :: rest =>
         val label = rest.mkString(" ")
         Files.writeString(stateFile, s"$now\t$label")
@@ -124,7 +135,7 @@ object Chrono {
             println(s"  think: mean ${fmt(mean(thinkPairs.map(_._2)))} (n=${thinkPairs.size} with --think)")
             println(s"  human: mean ${fmt(mean(thinkPairs.map((e, t) => math.max(0, e - t))))} (round - think)")
       case _ =>
-        println("usage: chrono start [label] | stop [--think <dur>] | now | fmt <ms> | think <dur> | report")
+        println(Usage)
         sys.exit(2)
 }
 
