@@ -75,13 +75,15 @@ val nextBin   =
   then liveBin.resolveSibling(fileName.stripSuffix(".exe") + ".next.exe")
   else liveBin.resolveSibling(fileName + ".next")
 
+// ⚠ Never write the at-sign main annotation anywhere in this file, not even inside a string: scala-cli
+// scans .sc text for it and warns that the annotation is not supported in .sc scripts (2026-12-08).
 // Fail fast if the resolved tools dir is a propagated SUBSET (no dispatcher) rather than the
 // canonical toolbox — else the native build dies late with a cryptic "Main entry point class
 // 'dispatchTypedTools' not found" (SM203 cross-repo resolution: a work-repo tools/ carries `tt`
 // but not dispatch.scala, so the root check above passes yet the build cannot start). Name the fix.
 val dispatchSrc = toolsDir.resolve("dispatch.scala")
 if !Files.isRegularFile(dispatchSrc) || !Files.readString(dispatchSrc).contains("dispatchTypedTools") then
-  die(s"'$toolsDir' has no dispatcher (dispatch.scala with @main dispatchTypedTools) - it looks like a " +
+  die(s"'$toolsDir' has no dispatcher (dispatch.scala with the dispatchTypedTools main) - it looks like a " +
       "propagated tools SUBSET, not the canonical genscalator toolbox. Pass --root <genscalator-root>.")
 
 // ---- step 0: free-memory floor (native-image measured peak 3.3 GB; floor 6 GB) ----
