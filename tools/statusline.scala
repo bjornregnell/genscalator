@@ -7,7 +7,7 @@
 
 // statusline — format the Claude Code `statusLine` stdin JSON into ONE compact line (SM039).
 // Claude Code pipes a JSON object to the configured statusLine command's stdin each turn; this reads it and prints:
-//   genscalator 14:23:07 silent·42s  o4.8·1M  ctx·41%  rot?↑120k·tot↑180k  lim·%·res·5h·30%·2h|w·14%·3d  $12
+//   genscalator v0.10.4 14:23:07(+42s)  o4.8·1M  ctx·41%  rot?↑120k·tot↑180k  lim·%·res·5h·30%·2h|w·14%·3d  $12
 //   (leading HH:MM:SS wall clock; ANSI-coloured segments; two-space separators; ctx is a FILL gauge, 5h/w LIMITs;
 //   space diet 2026-07-24, BR: `·` is the universal label·value glue for states/levels (`↑` stays exclusively the
 //   rot?/tot output-flow marker), clock+silent fused by ONE space, ctx-fill->ctx, lim·reset->lim·res, wk->w, the
@@ -84,9 +84,15 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
       daysFromCivil(y, mo, d) * 86_400_000L + h * 3_600_000L + mi * 60_000L + s * 1000L + ms
     }.toOption
 
-  /** Seconds -> a compact gap for the chip: "11h", "5m", "42s". PURE. */
-  def formatGapShort(sec: Long): String =
-    if sec >= 3600 then s"${sec / 3600}h" else if sec >= 60 then s"${sec / 60}m" else s"${sec}s"
+  /** Seconds -> a FIXED-WIDTH gap, always two digits + a unit letter, so the chip never changes width while it
+    * counts (issue 261210-clock-gap-fused): "09s", "42s", "05m", "11h", "03d", capped at "99d". Largest unit
+    * only. A negative input (clock skew) reads as "00s". PURE. */
+  def formatGapFixed(sec: Long): String =
+    val s = math.max(0L, sec)
+    val (n, u) =
+      if s < 60 then (s, "s") else if s < 3600 then (s / 60, "m") else if s < 86400 then (s / 3600, "h")
+      else (math.min(99L, s / 86400), "d")
+    f"$n%02d$u"
 
   // RETIRED 2026-07-17: `hangoverGauge` + `hangoverChip` are GONE, with their thresholds and their blink gate.
   // Not a refactor — the construct was wrong. The chip fused a MEASUREMENT (the transcript gap) with an INFERENCE
@@ -226,13 +232,17 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
           .orElse(entries.find(scope(_) == "user").flatMap(ver))
       catch case _: Throwable => None
 
-    /** The chip: dim `v0.10.4` when plugin and tools agree (or the tools version is unknown), orange
+    /** Brand-family green, darker than the bold `genscalator` (38;5;42), so the chip groups with the brand and
+      * does not share the gap's dim grey (issue 261210-clock-gap-fused). A 256-colour shade, not SGR 2 (faint),
+      * which some terminals ignore. */
+    val Colour: String = "38;5;29"
+    /** The chip: dim-green `v0.10.4` when plugin and tools agree (or the tools version is unknown), orange
       * `v0.9.2≠0.10.4` (plugin first) when they differ. None without a plugin version. PURE. */
     def chip(plugin: Option[String], tools: Option[String]): Option[String] =
       plugin.map(norm).filter(_.nonEmpty).map: p =>
         tools.map(norm).filter(t => t.nonEmpty && t != p) match
           case Some(t) => sgr("38;5;214", s"v$p≠$t")
-          case None    => sgr("38;5;245", s"v$p")
+          case None    => sgr(Colour, s"v$p")
 
     /** EFFECTFUL: the tools' VERSION.txt, located in the same order as `Lib.rootDir` (GENSCALATOR_HOME, then
       * the checkout via -Dtt.tools or a cwd walk-up, then ~/.genscalator). DELIBERATE DUPLICATION (scala-style
@@ -270,7 +280,11 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
     // Brand + clock are ONE segment joined by a SINGLE space (BR 2026-07-19): all three lines carry an
     // 11-char lead ("genscalator" / "gs mode set") + one space, so column 2 aligns across
     // lines 1-3 — saves hspace and gives the stacked lines their aligned left edge.
-    val brandClock = sgr("1;38;5;42", "genscalator") + " " + sgr("38;5;250", clock(nowMs))
+    // The plugin version rides INSIDE the brand segment, `genscalator v0.10.4 17:12:08` (BR, issue
+    // 261210-clock-gap-fused): name + version read as one fact. Accepted cost, BR's call: the clock no longer
+    // sits in column 2 under lines 2-3, and an orange drift chip (v0.9.2≠0.10.4) shifts it further right.
+    val brandVer = sgr("1;38;5;42", "genscalator") + PluginVersion.chip(pluginVer, toolsVer).map(" " + _).getOrElse("")
+    val brandClock = brandVer + " " + sgr("38;5;250", clock(nowMs))
     // `silent` — feed inactivity, riding just after the clock (BR, 2026-07-17). LINE-1 CONTRACT: this row is for what
     // a MECHANISM MEASURES; line 2 is for what someone DECLARES. So the SURFACE encodes the provenance and no
     // provenance field is needed — the line IS the field.
@@ -299,14 +313,17 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
     // no threshold and no colour: a readout may say "nothing has landed for 18s"; an alarm may not. ⚠️ Note the
     // limit SURVIVES the rename and is not fixed by it — `silent` is honest about the feed, and the feed is still
     // an imperfect proxy for the pair. It just no longer LIES about whose state it is.
-    // silent rides INSIDE the clock segment, ONE space after it (BR space diet 2026-07-24): both are
-    // "time facts", so the single space that fuses them is also the visual grouping. Label·value are
-    // MIDDOT-glued (BR 2026-07-24): `·` is the universal state/level glue; `↑` stays EXCLUSIVELY the
-    // output-flow marker on rot?/tot — the diet sharpened that distinction rather than diluting it.
-    segs += silentSec.map(s => brandClock + " " + sgr("38;5;245", s"silent·${formatGapShort(s)}")).getOrElse(brandClock)
-    // plugin version (issue 261210-statusline-plugin-version): its own segment AFTER the fused time facts, so
-    // the clock keeps column 2 and `silent` stays glued to it. Measured (read from Claude Code's own record).
-    PluginVersion.chip(pluginVer, toolsVer).foreach(segs += _)
+    // FUSED onto the clock with NO space, as `17:12:08(+09s)` (BR, issue 261210-clock-gap-fused, 2026-12-10).
+    // Supersedes the 2026-07-24 `14:23:07 silent·42s` form. What changed and why:
+    //   * WIDTH: the gap is fixed-width (formatGapFixed: two digits + unit), so the line no longer reflows while
+    //     it counts, and the chip is 6 chars instead of 1 + 7..10.
+    //   * THE WORD `silent` IS GONE, and that is the rename lesson above taken to its end: the word existed to
+    //     name the measurement without naming a subject. `(+09s)` names nothing at all; it reads as "this much
+    //     time has passed since the clock's last news". The legend (gs status) carries the meaning.
+    //   * GLYPHS: parentheses + the trailing unit letter are load-bearing. Bare `17:12:08+09` reads as an ISO-8601
+    //     zone offset; `(+09s)` cannot. The `+` says "added since", i.e. elapsed silence (often thinking time).
+    // Everything above about the measurement (counted, no `?`, no threshold, dim, the busy-command limit) holds.
+    segs += silentSec.map(s => brandClock + sgr("38;5;245", s"(+${formatGapFixed(s)})")).getOrElse(brandClock)
     // measured ctx-window SIZE (docs: context_window.context_window_size, 200000 default / 1000000 extended) —
     // feeds the model tag's "/1M" suffix so it survives a display_name that omits it (see shortModel).
     val ctxSize = o.get("context_window").flatMap(_.obj).flatMap(_.get("context_window_size")).flatMap(_.num).map(_.toLong)
@@ -584,20 +601,19 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
       |
       |Segments (left to right):
       |  genscalator         brand prefix
-      |  HH:MM:SS            local wall clock
-      |  silent·Ns           feed inactivity: now - the last timestamped transcript record. NO `?`:
-      |                      this is COUNTED, not inferred (cf. rot?, which is a proxy and keeps its
-      |                      `?`). No threshold, no colour, never hidden — a READOUT, not a gauge.
-      |                      Its subject is the FEED, not a person, so it cannot misattribute — and
-      |                      the NAME says so: nobody is "idle" (BR was reading a newspaper; the
-      |                      agent was making tool calls), the FEED is silent. NB a running command
-      |                      writes no record, so agent-busy time counts as silence.
       |  v0.10.4             the genscalator PLUGIN version Claude Code has installed for this
       |                      session (project-scope install for the cwd, else user scope), read from
-      |                      installed_plugins.json. Dim when it matches the tools' VERSION.txt;
-      |                      ORANGE v<plugin>≠<tools> when the skills and the toolbox have drifted.
-      |                      Absent when no genscalator plugin is installed.
-      |  o4.8·1M            abbreviated model (Opus/Sonnet/Fable/Haiku -> o/s/f/h, ·ctx suffix)
+      |                      installed_plugins.json. Dark brand green when it matches the tools'
+      |                      VERSION.txt; ORANGE v<plugin>≠<tools> when the skills and the toolbox
+      |                      have drifted. Absent when no genscalator plugin is installed.
+      |  HH:MM:SS            local wall clock
+      |  (+NNu)              fused onto the clock, no space: feed silence = now - the last
+      |                      timestamped transcript record, fixed width (two digits + s/m/h/d,
+      |                      e.g. 17:12:08(+09s), (+05m), (+11h), capped (+99d)). COUNTED, not
+      |                      inferred, so no `?`; no threshold, dim, never hidden — a READOUT, not a
+      |                      gauge. It names no subject (nobody is "idle"; the feed is silent). NB a
+      |                      running command writes no record, so agent-busy time counts as silence.
+      |  o4.8·1M             abbreviated model (Opus/Sonnet/Fable/Haiku -> o/s/f/h, ·ctx suffix)
       |  ctx·N%              context-window FILL (label dieted from ctx-fill 2026-07-24); orange at
       |                      the compact-dance trigger (0.8*Z), red at Z = dumb-zone (--ctx-warn).
       |                      NB the glue glyphs carry KIND: `·` joins a label to a state/level;

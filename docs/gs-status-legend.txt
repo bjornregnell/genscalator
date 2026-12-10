@@ -2,11 +2,12 @@ genscalator status line — how to read it (the tt statusline bar)
 
 LINE 1 — measured session gauges (fixed left-to-right order, two spaces apart)
   genscalator      plugin + statusline are LIVE; absent = not wired up            bold green
+  v0.10.4          genscalator PLUGIN version installed for this session (from    dark green;
+                   installed_plugins.json); v0.9.2≠0.10.4 = skills ≠ tools        ORANGE on drift
   14:37:19         local clock HH:MM:SS; FREEZES while the agent works, ticks     grey
                    again when it is your turn (use it as a turn signal)
-  silent·22s       time since anything last landed in the feed (counted)          dim, ungraded
-  v0.10.4          genscalator PLUGIN version installed for this session (from    dim; ORANGE on drift
-                   installed_plugins.json); v0.9.2≠0.10.4 = skills ≠ tools
+  (+22s)           fused onto the clock: time since anything last landed in the   dim, ungraded
+                   feed (counted); fixed width (+09s) (+05m) (+11h) (+03d)
   f5·1M            model abbreviated + context-window size (·1M = capacity tag)   cyan
   ctx·4%           context-window FILL — the rot axis                             green → orange → red
   rot?↑1k·tot↑1k   agent OUTPUT tokens: since last warp/compact · whole session   graded / dim

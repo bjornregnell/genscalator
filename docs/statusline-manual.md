@@ -14,7 +14,7 @@ your prompt.
 ## What a full line looks like
 
 ```
-genscalator 14:23:07 silent·3s  f5·1M  ctx·41%  rot?↑120k·tot↑180k  lim·%·res·5h·30%·4h|w·14%·3d  $12
+genscalator v0.10.4 14:23:07(+03s)  f5·1M  ctx·41%  rot?↑120k·tot↑180k  lim·%·res·5h·30%·4h|w·14%·3d  $12
 ```
 
 Segments are separated by two spaces, in a fixed left-to-right order. If the line is wider than your
@@ -28,13 +28,20 @@ KIND: **`·` glues a label to a state/level** (`silent·3s`, `ctx·41%`, `f5·1M
 **`↑` glues a label to an output-FLOW count** (`rot?↑120k`, `tot↑180k`) — so the glue itself tells you
 whether you are reading a level or a flow.
 
+**Version chip and fused clock (BR, 2026-12-10, issues 261210-statusline-plugin-version and
+261210-clock-gap-fused).** The plugin version now follows the brand (`genscalator v0.10.4`), and the
+silence gap is fused onto the clock with no space and a fixed width: `14:23:07(+03s)` replaces
+`14:23:07 silent·3s`, so the line no longer reflows while the gap counts. Accepted cost: the clock no
+longer sits in column 2 under lines 2–3.
+
 ## Reading each segment, and what to do about it
 
 | Segment | Colour | Means | What to do |
 |---|---|---|---|
 | **`genscalator`** | bold green | The plugin plus statusline are active. If this prefix is **absent**, genscalator is not wired up. | Nothing — it is your at-a-glance "am I live?" indicator. |
+| **`v0.10.4`** | dark green (orange on drift) | The genscalator **plugin** version Claude Code has installed for this session (the project-scope install for the working directory, else the user-scope one), read from `installed_plugins.json`. Orange **`v0.9.2≠0.10.4`** (plugin first) means the skills Claude Code loads and the `tt` tools' `VERSION.txt` differ. Absent when no genscalator plugin is installed. | On orange, update the plugin (`/plugin marketplace update bjornregnell`, then `/reload-plugins`) or the tools, whichever is behind. |
 | **`14:23:07`** | light grey | Local wall clock, HH:MM:SS. **It freezes while the agent is working and ticks again when control returns to you.** | Use the freeze/tick as a turn signal: ticking clock = your move in the ballgame; frozen = the agent has the ball. |
-| **`silent·3s`** | dim grey | Feed inactivity: now minus the last timestamped transcript record. COUNTED, not inferred — no threshold, no colour, no alarm; its subject is the FEED, not a person. Rides one space after the clock (they are both time facts). NB a running command writes no transcript record, so agent-busy time counts as silence. | Nothing — a readout of how long since anything landed in the feed. |
+| **`(+03s)`** | dim grey | Feed silence: now minus the last timestamped transcript record. COUNTED, not inferred — no threshold, no colour, no alarm; it names no subject. Fused onto the clock with no space, fixed width: two digits plus a unit, `(+09s)`, `(+05m)`, `(+11h)`, `(+03d)`, capped at `(+99d)`. The parentheses and unit letter keep it from reading as a time-zone offset. NB a running command writes no transcript record, so agent-busy time counts as silence. | Nothing — a readout of how long since anything landed in the feed. |
 | **`f5·1M`** | cyan | The model, abbreviated (`Opus 4.8` → `o4.8`, `Fable 5` → `f5`, `Sonnet 5` → `s5`, `Haiku 4.5` → `h4.5`; the family letter is lower-case so `o` does not read as a zero), with the context-window size as a `·1M` suffix (middot, not `/`: a capacity tag, not a ratio) — taken from the measured `context_window.context_window_size` field, falling back to a size spelled in the display name. | Confirm you are on the model (and window) you intend. |
 | **`ctx·41%`** | green (→ orange at the compact trigger ~24%, **red at the dumb-zone ceiling ~30%**) | How full the context window is (label dieted from `ctx-fill`; the FILL sense is unchanged). | This is the rot axis. Orange means you have crossed the **compact-dance trigger** (~0.8·Z) — start consolidating; **red means you are at the smart-zone ceiling Z and risking the dumb zone** (context rot) — do the compact dance now (commit, then compact) rather than letting it auto-compact mid-thought. Note this reds *early* (~30% of a 1M window), not near 100% — a full-but-rotting window is the danger, not a technically-full one. |
 | **`rot?↑120k·tot↑180k`** | graded (rot?) / dim (tot), welded by a dim `·` (related gauges join with the middot) | Agent output tokens SINCE the last warp/compact (`rot?↑` — the current-window rot proxy; the `?` marks it inferred, the `↑` marks output-FLOW) and for the whole session (`tot↑`; dropped on a narrow terminal). | Read `rot?↑` as "how hard has the agent worked this window" — a second rot axis besides `ctx-fill`; see the do-not-reconcile note below the grading section. |

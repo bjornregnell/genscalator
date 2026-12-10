@@ -811,10 +811,11 @@ class CliSuite extends munit.FunSuite:
     assertEquals(StatuslineTool.PluginVersion.select("""{"plugins":{"other@mk":[{"scope":"user","version":"1"}]}}""", None), None)
     assertEquals(StatuslineTool.PluginVersion.select("not json", None), None)
   }
-  test("statusline PluginVersion.chip: dim when equal or tools unknown, orange plugin≠tools on drift (PURE)") {
+  test("statusline PluginVersion.chip: dark brand green when equal or tools unknown, orange plugin≠tools on drift (PURE)") {
     val same = StatuslineTool.PluginVersion.chip(Some("0.10.4"), Some("v0.10.4")).get
-    assert(clue(same).contains("38;5;245mv0.10.4")); assert(!same.contains("≠"))
-    assert(clue(StatuslineTool.PluginVersion.chip(Some("0.10.4"), None).get).contains("38;5;245mv0.10.4"))
+    assert(clue(same).contains("38;5;29mv0.10.4")); assert(!same.contains("≠"))
+    assert(!same.contains("38;5;245"))         // must not share the silence gap's dim grey (issue 261210-clock-gap-fused)
+    assert(clue(StatuslineTool.PluginVersion.chip(Some("0.10.4"), None).get).contains("38;5;29mv0.10.4"))
     assert(clue(StatuslineTool.PluginVersion.chip(Some("0.9.2"), Some("0.10.4")).get).contains("38;5;214mv0.9.2≠0.10.4"))
     assertEquals(StatuslineTool.PluginVersion.chip(None, Some("0.10.4")), None)
   }
@@ -826,8 +827,9 @@ class CliSuite extends munit.FunSuite:
       val (c1, out1, _) = run("statusline", json, "--plugins-file", (d / "installed_plugins.json").toString, "--tools-version", "0.10.4")
       assertEquals(c1, 0)
       assert(clue(out1).contains("v0.10.4")); assert(!out1.contains("≠"))
-      assert(clue(out1).indexOf("genscalator") < out1.indexOf("v0.10.4")) // after the brand + clock ...
-      assert(out1.indexOf("v0.10.4") < out1.indexOf("Opus"))             // ... and before the model tag
+      // directly after the brand, one space, before the clock (BR, issue 261210-clock-gap-fused)
+      assert(clue(out1).contains("genscalator" + StatuslineTool.ESC + "[0m " + StatuslineTool.ESC + "[38;5;29mv0.10.4"))
+      assert(out1.indexOf("v0.10.4") < out1.indexOf("Opus"))
       val (_, out2, _) = run("statusline", """{"model":{"display_name":"Opus"}}""",
         "--plugins-file", (d / "installed_plugins.json").toString, "--tools-version", "0.10.4")
       assert(clue(out2).contains("v0.9.2≠0.10.4"))   // no cwd -> user scope 0.9.2, drift flagged
@@ -1648,10 +1650,12 @@ class CliSuite extends munit.FunSuite:
     assertEquals(StatuslineTool.isoToEpochMs("not a date"), None)
     assertEquals(StatuslineTool.isoToEpochMs(""), None)
   }
-  test("formatGapShort: largest unit only") {
-    assertEquals(StatuslineTool.formatGapShort(41865L), "11h")
-    assertEquals(StatuslineTool.formatGapShort(303L), "5m")
-    assertEquals(StatuslineTool.formatGapShort(42L), "42s")
+  test("formatGapFixed: largest unit only, ALWAYS two digits + unit (issue 261210-clock-gap-fused)") {
+    val cases = Seq(0L -> "00s", 9L -> "09s", 42L -> "42s", 59L -> "59s", 60L -> "01m", 303L -> "05m",
+      3599L -> "59m", 3600L -> "01h", 41865L -> "11h", 86399L -> "23h", 86400L -> "01d",
+      3L * 86400 -> "03d", 99L * 86400 -> "99d", 500L * 86400 -> "99d", -5L -> "00s")
+    cases.foreach((sec, want) => assertEquals(StatuslineTool.formatGapFixed(sec), want, clue(sec)))
+    assert(cases.forall((sec, _) => StatuslineTool.formatGapFixed(sec).length == 3)) // fixed width: never reflows
   }
   test("TranscriptStats: tracks the last timestamp for the silent gap") {
     val lines = Seq(
@@ -1671,24 +1675,29 @@ class CliSuite extends munit.FunSuite:
   // attributes a STATE to an unnamed SUBJECT, and was wrong in BOTH directions within one session — the agent was
   // making tool calls while BR ate (not idle), and BR thinks while the agent waits (not idle either). `silent`
   // names the MEASUREMENT (the feed has no new records), so there is no subject to misattribute.
-  test("render: `silent` rides LINE 1 — counted, NO `?`, no threshold, and it names the FEED not a person") {
+  // 2026-12-10 (issue 261210-clock-gap-fused): the gap is now `(+42s)` FUSED onto the clock. The word `silent` is
+  // gone too: `(+42s)` names no subject at all, which is where the idle -> silent rename was heading.
+  test("render: the silence gap rides LINE 1 — counted, NO `?`, no threshold, names no subject") {
     val line = StatuslineTool.render("""{"model":{"display_name":"Opus"}}""", 1_000_000_000L, silentSec = Some(42L))
-    assert(clue(line).contains("silent·42s"))
-    assert(!clue(line).contains("silent?"))    // `?` marks an INFERRED PROXY (cf. rot?); this is COUNTED, like tot
+    assert(clue(line).contains("(+42s)"))
+    assert(!clue(line).contains("?)"))         // `?` marks an INFERRED PROXY (cf. rot?); this is COUNTED, like tot
     assert(!clue(line).contains("hangover"))   // the inference moved to line 2 as a DECLARED mode
     assert(!clue(line).contains("idle"))       // the retired NAME must not come back: it named a subject, and lied
   }
-  test("render: `silent` shows at ALL sizes — no threshold, because nothing is being guessed") {
+  test("render: the silence gap shows at ALL sizes — no threshold, because nothing is being guessed") {
     // the retired chip SHOWED NOTHING below 60s, which is what let it pose as a judgment. A readout never hides.
-    assert(clue(StatuslineTool.render("""{}""", 1_000_000_000L, silentSec = Some(0L))).contains("silent·0s"))
-    assert(clue(StatuslineTool.render("""{}""", 1_000_000_000L, silentSec = Some(3L))).contains("silent·3s"))
-    assert(clue(StatuslineTool.render("""{}""", 1_000_000_000L, silentSec = Some(41865L))).contains("silent·11h"))
+    assert(clue(StatuslineTool.render("""{}""", 1_000_000_000L, silentSec = Some(0L))).contains("(+00s)"))
+    assert(clue(StatuslineTool.render("""{}""", 1_000_000_000L, silentSec = Some(3L))).contains("(+03s)"))
+    assert(clue(StatuslineTool.render("""{}""", 1_000_000_000L, silentSec = Some(41865L))).contains("(+11h)"))
     // absent only when there is genuinely nothing to measure (a fresh transcript, no timestamped record)
-    assert(!clue(StatuslineTool.render("""{}""", 1_000_000_000L, silentSec = None)).contains("silent"))
+    assert(!clue(StatuslineTool.render("""{}""", 1_000_000_000L, silentSec = None)).contains("(+"))
   }
-  test("render: `silent` sits just after the clock, before the model (BR's layout)") {
-    val line = StatuslineTool.render("""{"model":{"display_name":"Opus"}}""", 1_000_000_000L, silentSec = Some(42L))
-    assert(clue(line).indexOf("silent") < clue(line).indexOf("Opus"))
+  test("render: the gap is FUSED onto the clock (no space), before the model (BR's layout)") {
+    val now = 1_000_000_000L
+    val line = StatuslineTool.render("""{"model":{"display_name":"Opus"}}""", now, silentSec = Some(42L))
+    // clock text, its SGR reset, then directly the dim gap's SGR: no space between the two time facts
+    assert(clue(line).contains(StatuslineTool.clock(now) + StatuslineTool.ESC + "[0m" + StatuslineTool.ESC + "[38;5;245m(+42s)"))
+    assert(clue(line).indexOf("(+42s)") < clue(line).indexOf("Opus"))
   }
   test("renderModes: `hangover` is a DECLARED mode — no `?`, and it leads the agent-state group") {
     val line = StatuslineTool.renderModes(Seq("Solo", "RotVigil", "Hangover"))
