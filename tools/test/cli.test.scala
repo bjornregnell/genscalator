@@ -794,6 +794,48 @@ class CliSuite extends munit.FunSuite:
     finally TestFs.removeAllForce(d)
   }
 
+  // --- plugin version chip (issue 261210-statusline-plugin-version) ---
+  private val pluginsJson =
+    """{"version":2,"plugins":{"genscalator@bjornregnell":[
+      |{"scope":"user","version":"0.9.2","installPath":"/x/0.9.2"},
+      |{"scope":"project","version":"0.10.3","projectPath":"/home/u/proj"},
+      |{"scope":"project","version":"0.10.4","projectPath":"/home/u/proj/sub"}],
+      |"other@mk":[{"scope":"user","version":"9.9.9"}]}}""".stripMargin
+  test("statusline PluginVersion.select: longest project-scope prefix of cwd wins, else user scope (PURE)") {
+    assertEquals(StatuslineTool.PluginVersion.select(pluginsJson, None), Some("0.9.2"))
+    assertEquals(StatuslineTool.PluginVersion.select(pluginsJson, Some("/elsewhere")), Some("0.9.2"))
+    assertEquals(StatuslineTool.PluginVersion.select(pluginsJson, Some("/home/u/proj")), Some("0.10.3"))
+    assertEquals(StatuslineTool.PluginVersion.select(pluginsJson, Some("/home/u/proj/deep/er")), Some("0.10.3"))
+    assertEquals(StatuslineTool.PluginVersion.select(pluginsJson, Some("/home/u/proj/sub/x")), Some("0.10.4"))
+    assertEquals(StatuslineTool.PluginVersion.select(pluginsJson, Some("/home/u/project")), Some("0.9.2")) // prefix, not substring
+    assertEquals(StatuslineTool.PluginVersion.select("""{"plugins":{"other@mk":[{"scope":"user","version":"1"}]}}""", None), None)
+    assertEquals(StatuslineTool.PluginVersion.select("not json", None), None)
+  }
+  test("statusline PluginVersion.chip: dim when equal or tools unknown, orange plugin≠tools on drift (PURE)") {
+    val same = StatuslineTool.PluginVersion.chip(Some("0.10.4"), Some("v0.10.4")).get
+    assert(clue(same).contains("38;5;245mv0.10.4")); assert(!same.contains("≠"))
+    assert(clue(StatuslineTool.PluginVersion.chip(Some("0.10.4"), None).get).contains("38;5;245mv0.10.4"))
+    assert(clue(StatuslineTool.PluginVersion.chip(Some("0.9.2"), Some("0.10.4")).get).contains("38;5;214mv0.9.2≠0.10.4"))
+    assertEquals(StatuslineTool.PluginVersion.chip(None, Some("0.10.4")), None)
+  }
+  test("statusline: the plugin version rides line 1 after the clock; drift turns it orange; no record, no chip") {
+    val d = os.temp.dir()
+    try
+      os.write(d / "installed_plugins.json", pluginsJson)
+      val json = """{"workspace":{"current_dir":"/home/u/proj/sub"},"model":{"display_name":"Opus"}}"""
+      val (c1, out1, _) = run("statusline", json, "--plugins-file", (d / "installed_plugins.json").toString, "--tools-version", "0.10.4")
+      assertEquals(c1, 0)
+      assert(clue(out1).contains("v0.10.4")); assert(!out1.contains("≠"))
+      assert(clue(out1).indexOf("genscalator") < out1.indexOf("v0.10.4")) // after the brand + clock ...
+      assert(out1.indexOf("v0.10.4") < out1.indexOf("Opus"))             // ... and before the model tag
+      val (_, out2, _) = run("statusline", """{"model":{"display_name":"Opus"}}""",
+        "--plugins-file", (d / "installed_plugins.json").toString, "--tools-version", "0.10.4")
+      assert(clue(out2).contains("v0.9.2≠0.10.4"))   // no cwd -> user scope 0.9.2, drift flagged
+      val (_, out3, _) = run("statusline", json, "--plugins-file", (d / "absent.json").toString, "--tools-version", "0.10.4")
+      assert(!clue(out3).contains("v0.10.4"))        // no plugin record -> no chip
+    finally TestFs.removeAllForce(d)
+  }
+
   // --- skillcheck (SM070: expected-skill manifest from disk; warn on the silent skill outage) ---
   private def skillsFixture(): os.Path =
     val d = os.temp.dir()

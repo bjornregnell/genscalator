@@ -198,12 +198,71 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
   // relResetFine (h+m countdown for the 5h window) RETIRED 2026-07-24 (BR space diet): every window now
   // counts down largest-unit-only via relReset, at the cost of near-reset precision on the 5h window.
 
+  // ---------- plugin version chip (issue 261210-statusline-plugin-version) ----------
+  // The skills and gs commands Claude Code loads come from the PLUGIN install; `tt` runs from a checkout or a
+  // binary install. The two can drift for months unnoticed (0.9.2 skills over 0.10.4 tools, 2026-12-10), and
+  // `tt update` only looks at the checkout (issue 261210-update-ignores-plugin). So line 1 names the plugin
+  // version Claude Code recorded, and flags it when it differs from the tools' VERSION.txt.
+  object PluginVersion:
+    /** Strip the tag spelling so `v0.10.4` and `0.10.4` compare equal. PURE. */
+    def norm(v: String): String = v.trim.stripPrefix("v")
+
+    /** From the text of `installed_plugins.json`, the genscalator install that applies to `cwd`: the
+      * project- or local-scope entry whose `projectPath` is the longest prefix of `cwd`, else the user-scope
+      * entry. Matches any marketplace (`genscalator@<anything>`). None on any problem. PURE. */
+    def select(installedJson: String, cwd: Option[String]): Option[String] =
+      try
+        val entries = MiniJson.parse(installedJson).flatMap(_.obj).flatMap(_.get("plugins")).flatMap(_.obj)
+          .map(_.toVector.filter((k, _) => k.startsWith("genscalator@")).flatMap((_, v) => v.arr.getOrElse(Vector.empty)))
+          .getOrElse(Vector.empty).flatMap(_.obj)
+        def ver(e: Map[String, Json]) = e.get("version").flatMap(_.str).map(_.trim).filter(_.nonEmpty)
+        def scope(e: Map[String, Json]) = e.get("scope").flatMap(_.str).getOrElse("")
+        def under(dir: String, path: String) =
+          val d = dir.stripSuffix("/")
+          path == d || path.startsWith(d + "/")
+        val project = cwd.toVector.flatMap: c =>
+          entries.flatMap(e => e.get("projectPath").flatMap(_.str).filter(p => scope(e) != "user" && under(p, c)).map(p => (p.length, e)))
+        project.sortBy(-_._1).headOption.map(_._2).flatMap(ver)
+          .orElse(entries.find(scope(_) == "user").flatMap(ver))
+      catch case _: Throwable => None
+
+    /** The chip: dim `v0.10.4` when plugin and tools agree (or the tools version is unknown), orange
+      * `v0.9.2≠0.10.4` (plugin first) when they differ. None without a plugin version. PURE. */
+    def chip(plugin: Option[String], tools: Option[String]): Option[String] =
+      plugin.map(norm).filter(_.nonEmpty).map: p =>
+        tools.map(norm).filter(t => t.nonEmpty && t != p) match
+          case Some(t) => sgr("38;5;214", s"v$p≠$t")
+          case None    => sgr("38;5;245", s"v$p")
+
+    /** EFFECTFUL: the tools' VERSION.txt, located in the same order as `Lib.rootDir` (GENSCALATOR_HOME, then
+      * the checkout via -Dtt.tools or a cwd walk-up, then ~/.genscalator). DELIBERATE DUPLICATION (scala-style
+      * §5, like isoToEpochMs above): this file does not include lib.scala, and the statusline runs every
+      * second, so it reads one small file and nothing else. */
+    def toolsVersion(): Option[String] =
+      import java.nio.file.{Files, Path}
+      def dir(p: Path): Option[Path] = Option.when(Files.isDirectory(p))(p)
+      val toolsDir = sys.props.get("tt.tools").map(Path.of(_)).filter(d => Files.exists(d.resolve("tt")))
+        .orElse(Iterator.iterate(Path.of("").toAbsolutePath)(_.getParent).takeWhile(_ != null).take(8)
+          .find(d => Files.exists(d.resolve("tools").resolve("tt"))).map(_.resolve("tools")))
+      val root = sys.env.get("GENSCALATOR_HOME").map(Path.of(_)).flatMap(dir)
+        .orElse(toolsDir.map(_.getParent))
+        .orElse(dir(Path.of(sys.props.getOrElse("user.home", "."), ".genscalator")))
+      try root.map(_.resolve("VERSION.txt")).filter(Files.isRegularFile(_)).map(Files.readString(_).trim).filter(_.nonEmpty)
+      catch case _: Throwable => None
+
+    /** Default location of Claude Code's plugin record, honouring CLAUDE_CONFIG_DIR (issue 067). */
+    def defaultFile: java.nio.file.Path =
+      sys.env.get("CLAUDE_CONFIG_DIR").filter(_.nonEmpty).map(java.nio.file.Path.of(_))
+        .getOrElse(java.nio.file.Path.of(sys.props.getOrElse("user.home", "."), ".claude"))
+        .resolve("plugins").resolve("installed_plugins.json")
+
   /** PURE: statusLine JSON + current time → the one-line status ("" if nothing usable / not JSON). */
   def render(json: String, nowMs: Long, warn: Double = 80, ctxWarn: Double = 30, dumbZone: Double = 75, autoCompact: Double = 92,
              rotTokens: Option[Long] = None, totTokens: Option[Long] = None, showTot: Boolean = true, humanChars: Option[Long] = None,
              tokWarn: Long = 200_000L, tokDanger: Long = 500_000L, tiredChars: Option[Long] = None,
              silentSec: Option[Long] = None,
-             declaredLimits: Seq[(label: String, usedP: Double, resetsAtMs: Long)] = Nil): String =
+             declaredLimits: Seq[(label: String, usedP: Double, resetsAtMs: Long)] = Nil,
+             pluginVer: Option[String] = None, toolsVer: Option[String] = None): String =
     val o = MiniJson.parse(json).flatMap(_.obj) match
       case Some(m) => m
       case None    => return "" // nothing usable / not an object → empty line, exit 0 (never crash the prompt)
@@ -245,6 +304,9 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
     // MIDDOT-glued (BR 2026-07-24): `·` is the universal state/level glue; `↑` stays EXCLUSIVELY the
     // output-flow marker on rot?/tot — the diet sharpened that distinction rather than diluting it.
     segs += silentSec.map(s => brandClock + " " + sgr("38;5;245", s"silent·${formatGapShort(s)}")).getOrElse(brandClock)
+    // plugin version (issue 261210-statusline-plugin-version): its own segment AFTER the fused time facts, so
+    // the clock keeps column 2 and `silent` stays glued to it. Measured (read from Claude Code's own record).
+    PluginVersion.chip(pluginVer, toolsVer).foreach(segs += _)
     // measured ctx-window SIZE (docs: context_window.context_window_size, 200000 default / 1000000 extended) —
     // feeds the model tag's "/1M" suffix so it survives a display_name that omits it (see shortModel).
     val ctxSize = o.get("context_window").flatMap(_.obj).flatMap(_.get("context_window_size")).flatMap(_.num).map(_.toLong)
@@ -530,7 +592,12 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
       |                      the NAME says so: nobody is "idle" (BR was reading a newspaper; the
       |                      agent was making tool calls), the FEED is silent. NB a running command
       |                      writes no record, so agent-busy time counts as silence.
-      |  o4.8·1M             abbreviated model (Opus/Sonnet/Fable/Haiku -> o/s/f/h, ·ctx suffix)
+      |  v0.10.4             the genscalator PLUGIN version Claude Code has installed for this
+      |                      session (project-scope install for the cwd, else user scope), read from
+      |                      installed_plugins.json. Dim when it matches the tools' VERSION.txt;
+      |                      ORANGE v<plugin>≠<tools> when the skills and the toolbox have drifted.
+      |                      Absent when no genscalator plugin is installed.
+      |  o4.8·1M            abbreviated model (Opus/Sonnet/Fable/Haiku -> o/s/f/h, ·ctx suffix)
       |  ctx·N%              context-window FILL (label dieted from ctx-fill 2026-07-24); orange at
       |                      the compact-dance trigger (0.8*Z), red at Z = dumb-zone (--ctx-warn).
       |                      NB the glue glyphs carry KIND: `·` joins a label to a state/level;
@@ -570,6 +637,9 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
       |  --no-status         suppress line 1 (e.g. show ONLY the mode line)
       |  --modes-file F      the declared-modes state file (default ~/.claude/gs-modes)
       |  --limits-file F     the declared-limits store (default ~/.claude/gs-limits.json)
+      |  --plugins-file F    Claude Code's plugin record (default
+      |                      $CLAUDE_CONFIG_DIR or ~/.claude, then plugins/installed_plugins.json)
+      |  --tools-version V   use V as the tools version instead of reading VERSION.txt (tests)
       |  --dumb-zone N       context-fill DUMB-ZONE threshold in % (default 75; distinct from
       |                      --ctx-warn, which is the lower RISK threshold)
       |  --auto-compact N    context-fill near-auto-compact threshold in % (default 92)
@@ -608,6 +678,8 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
     var modesFile = defaultModesFile // the MACHINE store (budget chips); --modes-file overrides (tests)
     var sessionsRoot = SessionStore.defaultRoot // per-session chip/name store (SM208); --sessions-root overrides (tests)
     var limitsFile = LimitStore.defaultFile // human-declared limits store (tt limit); --limits-file overrides (tests)
+    var pluginsFile = PluginVersion.defaultFile // Claude Code's installed_plugins.json; --plugins-file overrides (tests)
+    var toolsVerArg: Option[String] = None      // --tools-version overrides the VERSION.txt lookup (tests)
     var tokWarn    = 200_000L // rot? (since-warp) orange threshold (GUESS for one window, configurable via --tok-warn)
     var tokDanger  = 500_000L // rot? (since-warp) red threshold (GUESS for one window, configurable via --tok-danger)
     var tiredChars: Option[Long] = None // human-char `tired?` nudge threshold; None = OFF (opt-in via --tired-chars)
@@ -638,6 +710,8 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
         case "--modes-file" if i + 1 < a.length => modesFile = java.nio.file.Path.of(a(i + 1)); i += 2
         case "--sessions-root" if i + 1 < a.length => sessionsRoot = java.nio.file.Path.of(a(i + 1)); i += 2
         case "--limits-file" if i + 1 < a.length => limitsFile = java.nio.file.Path.of(a(i + 1)); i += 2
+        case "--plugins-file" if i + 1 < a.length => pluginsFile = java.nio.file.Path.of(a(i + 1)); i += 2
+        case "--tools-version" if i + 1 < a.length => toolsVerArg = Some(a(i + 1)); i += 2
         case "--tok-warn"    if i + 1 < a.length => tokWarn    = a(i + 1).toLongOption.getOrElse(tokWarn); i += 2
         case "--tok-danger"  if i + 1 < a.length => tokDanger  = a(i + 1).toLongOption.getOrElse(tokDanger); i += 2
         case "--tired-chars" if i + 1 < a.length => tiredChars = a(i + 1).toLongOption; i += 2
@@ -686,10 +760,22 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
     // Human-DECLARED limits (tt limit): read the global store on each render, fully guarded (read()
     // returns empty on any problem). Expiry filtering happens inside render (it owns nowMs logic).
     val declared = LimitStore.read(limitsFile).map(d => (label = d.label, usedP = d.usedP, resetsAtMs = d.resetsAtMs))
+    // Plugin version (issue 261210-statusline-plugin-version): which install applies depends on the session's
+    // working directory (a project-scope install wins over the user-scope one). Fully guarded: None on any problem.
+    val pluginVer: Option[String] =
+      try
+        if !java.nio.file.Files.isRegularFile(pluginsFile) then None
+        else
+          val o = MiniJson.parse(json).flatMap(_.obj)
+          val cwd = o.flatMap(_.get("workspace")).flatMap(_.obj).flatMap(_.get("current_dir")).flatMap(_.str)
+            .orElse(o.flatMap(_.get("cwd")).flatMap(_.str))
+          PluginVersion.select(java.nio.file.Files.readString(pluginsFile), cwd)
+      catch case _: Throwable => None
+    val toolsVer = if pluginVer.isEmpty then None else toolsVerArg.orElse(PluginVersion.toolsVersion())
     if !noStatus then println(render(json, nowMs, warn, ctxWarn, dumbZone, autoCompact,
       rotTokens = stats.map(_.sinceWarpTokens), totTokens = stats.map(_.agentTokens), showTot = showTot,
       humanChars = stats.map(_.humanChars), tokWarn = tokWarn, tokDanger = tokDanger, tiredChars = tiredChars,
-      silentSec = gapSec, declaredLimits = declared))
+      silentSec = gapSec, declaredLimits = declared, pluginVer = pluginVer, toolsVer = toolsVer))
     // LINE 2 is DECLARED-ONLY (BR 2026-07-17): the gap now rides line 1 as `silent`, and there is no derived-chip
     // argument left to pass — see renderModes.
     // SM208 SESSION SCOPING (uniform, BR 2026-07-28): the chips shown are THIS session's chips, keyed on
