@@ -204,6 +204,23 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
   // relResetFine (h+m countdown for the 5h window) RETIRED 2026-07-24 (BR space diet): every window now
   // counts down largest-unit-only via relReset, at the cost of near-reset precision on the 5h window.
 
+  /** The session directory as the HARNESS states it on stdin: `workspace.current_dir`, then top-level `cwd`.
+    * Why `current_dir` and not its neighbours `project_dir` / `repo` (issue 064): the mode-line chip answers
+    * "which directory is this session in", which is what the stamped cwd means too; the others answer different
+    * questions and would make the fallback disagree with the stamp it stands in for. Blank values are ignored.
+    * Verified present in a live capture on 2026-12-10. None on any problem. PURE. */
+  def jsonDir(json: String): Option[String] =
+    val o = MiniJson.parse(json).flatMap(_.obj)
+    o.flatMap(_.get("workspace")).flatMap(_.obj).flatMap(_.get("current_dir")).flatMap(_.str).map(_.trim).filter(_.nonEmpty)
+      .orElse(o.flatMap(_.get("cwd")).flatMap(_.str).map(_.trim).filter(_.nonEmpty))
+
+  /** The mode-line chip's directory (issue 064): the STAMPED cwd wins wherever it exists, because orphan recovery
+    * after an id re-mint matches on it (SessionStore.ensureCwd); otherwise the harness's stdin JSON. Statusline
+    * still never STAMPS: writers stay the only stampers, so the stamp keeps meaning "a writer touched this". The
+    * fallback is not dimmed, matching `started`, which also falls back unmarked. PURE. */
+  def sessionDir(stamped: Option[String], json: String): Option[String] =
+    stamped.map(_.trim).filter(_.nonEmpty).orElse(jsonDir(json))
+
   // ---------- plugin version chip (issue 261210-statusline-plugin-version) ----------
   // The skills and gs commands Claude Code loads come from the PLUGIN install; `tt` runs from a checkout or a
   // binary install. The two can drift for months unnoticed (0.9.2 skills over 0.10.4 tools, 2026-12-10), and
@@ -782,10 +799,7 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
       try
         if !java.nio.file.Files.isRegularFile(pluginsFile) then None
         else
-          val o = MiniJson.parse(json).flatMap(_.obj)
-          val cwd = o.flatMap(_.get("workspace")).flatMap(_.obj).flatMap(_.get("current_dir")).flatMap(_.str)
-            .orElse(o.flatMap(_.get("cwd")).flatMap(_.str))
-          PluginVersion.select(java.nio.file.Files.readString(pluginsFile), cwd)
+          PluginVersion.select(java.nio.file.Files.readString(pluginsFile), jsonDir(json))
       catch case _: Throwable => None
     val toolsVer = if pluginVer.isEmpty then None else toolsVerArg.orElse(PluginVersion.toolsVersion())
     if !noStatus then println(render(json, nowMs, warn, ctxWarn, dumbZone, autoCompact,
@@ -817,9 +831,10 @@ object StatuslineTool: // NB not "Statusline" — that collides case-only with t
             catch case _: Throwable => None
           .getOrElse(nowMs)
         // DERIVED from the store the same way `tt session` derives it — the directory from the cwd
-        // stamp, the stamp from the clock — so the two surfaces cannot drift apart.
+        // stamp, the stamp from the clock — so the two surfaces cannot drift apart. Issue 064: the dir now has a
+        // fallback chain like `started` above (stamp -> the harness's stdin JSON -> `?`); see sessionDir.
         SessionLead(
-          SessionStore.dirLabel(SessionStore.readCwd(sessionsRoot, id)).getOrElse("?"),
+          SessionStore.dirLabel(sessionDir(SessionStore.readCwd(sessionsRoot, id), json)).getOrElse("?"),
           SessionStore.friendlyStamp(started),
           SessionStore.readName(sessionsRoot, id))
       println(renderModes(allChips, sessionLead))

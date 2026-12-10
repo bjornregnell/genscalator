@@ -326,6 +326,45 @@ class SessionCliSuite extends munit.FunSuite:
     assert(clue(out).contains("TokSpend"))
   }
 
+  // ---- issue 064: the dir chip falls back to the harness's stdin JSON when no writer has stamped a cwd ----
+  // One test per link of the chain: stamp -> workspace.current_dir -> cwd -> `?`. Each uses a fresh store with
+  // NO writer run for the id (except the stamp-wins case), so the stamp is genuinely absent.
+  private def modeLine(root: os.Path, json: String): String =
+    val (code, out, _) = runStdin("statusline", json, "--mode-line", "--no-status", "--no-tok",
+      "--modes-file", (root / "global").toString, "--sessions-root", root.toString, "--limits-file", "/nonexistent")
+    assertEquals(code, 0)
+    out
+  // The chip renders `dir:` then the value as an inverse-video run ` <value> ` (renderModes' pair); match the
+  // value run directly after the dir label so a `started:`/`subject:` value can never satisfy the check.
+  private def dirShows(out: String, value: String): Boolean =
+    out.contains(s"dir:${StatuslineTool.ESC}[0m ${StatuslineTool.ESC}[1;7;38;5;42m $value ")
+
+  test("issue 064: no stamp + workspace.current_dir -> the chip shows that basename") {
+    val root = os.temp.dir()
+    val out = modeLine(root, """{"session_id":"d-1","workspace":{"current_dir":"/home/u/from-workspace"},"cwd":"/home/u/from-cwd"}""")
+    assert(dirShows(clue(out), "from-workspace")) // current_dir is preferred over top-level cwd
+    assert(!dirShows(out, "?"))
+  }
+  test("issue 064: no stamp + only top-level cwd -> the chip shows its basename") {
+    val root = os.temp.dir()
+    assert(dirShows(clue(modeLine(root, """{"session_id":"d-2","cwd":"/home/u/from-cwd"}""")), "from-cwd"))
+  }
+  test("issue 064: a STAMPED cwd beats a different JSON dir (orphan recovery matches on the stamp)") {
+    val root = os.temp.dir()
+    run("session", "--sessions-root", root.toString, "--id", "d-3", "--cwd", "/stamped/here", "demo") // a writer stamps
+    val out = modeLine(root, """{"session_id":"d-3","workspace":{"current_dir":"/json/there"},"cwd":"/json/there"}""")
+    assert(dirShows(clue(out), "here"))
+    assert(!clue(out).contains("there"))
+  }
+  test("issue 064: no stamp and no JSON dir -> `dir: ?`, today's behaviour; statusline still stamps nothing") {
+    val root = os.temp.dir()
+    assert(dirShows(clue(modeLine(root, """{"session_id":"d-4"}""")), "?"))
+    assert(dirShows(clue(modeLine(root, """{"session_id":"d-4","workspace":{"current_dir":"  "}}""")), "?")) // blank ignored
+    // read-only contract: rendering with a JSON dir must not create a cwd stamp for the id
+    modeLine(root, """{"session_id":"d-5","cwd":"/home/u/x"}""")
+    assertEquals(SessionStore.readCwd(java.nio.file.Path.of(root.toString), "d-5"), None)
+  }
+
   test("statusline without a session_id renders the pre-scoping mode line") {
     val root = os.temp.dir()
     val g    = root / "global"
