@@ -1,6 +1,6 @@
 # Issue 261210-clock-gap-fused: fuse clock and silence into fixed-width 17:12:08(+09s), give the version chip a dim brand green
 
-> status: open 2026-12-10 · labels: statusline, hspace, layout · summary: line 1's `14:23:07 silent·42s` costs
+> status: closed 2026-12-10, fixed by `f5ed706` · labels: statusline, hspace, layout · summary: line 1's `14:23:07 silent·42s` costs
 > 1 + 7..10 characters and changes width as it counts. Fuse the gap onto the clock as a fixed-width dim `(+09s)`,
 > move the plugin version chip to directly after the brand (`genscalator v0.10.4`), and colour it a darker brand
 > green instead of the gap's dim grey.
@@ -41,3 +41,21 @@ right moves.
 * Native binary rebuilt so the status line runs the new code without the scala-cli fallback.
 
 ## Discussion
+
+### Comment by bjornregnell at 2026-12-10 17:35
+
+Done in `f5ed706`, all acceptance points met.
+
+Verified:
+
+* Full suite green, 44 suites with 0 failures (CliSuite 302/302), run outside the sandbox so the Bloop-spawning
+  PayloadLayoutSuite ran too. Tests changed: `formatGapFixed` checked at every unit boundary, the 99d cap and a
+  negative input, all exactly three characters; the gap fused onto the clock with no space; the version chip
+  directly after the brand in 38;5;29 and never in the gap's 245.
+* Live render with this session's transcript and the real `installed_plugins.json`:
+  `genscalator v0.10.4 17:32:45(+13s)  o5.5  rot?↑145k·tot↑317k`.
+* Native binary rebuilt with `deploy/buildnative.sc --root <repo>`: build 104 s, parity suite through the
+  candidate 25 s with 0 failures, swapped. `tt` no longer reports a stale native binary.
+
+Note for the next run of the build script from outside the repo: it needs `--root <abs>`; it refuses a
+non-root cwd (exit 2) rather than guessing, which is the right behaviour.
