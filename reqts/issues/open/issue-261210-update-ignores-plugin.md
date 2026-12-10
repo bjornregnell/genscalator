@@ -71,3 +71,15 @@ a version *means*; this issue is about whether the update check *looks at* the p
 * `gs update` in the gs-dwim skill and `docs/gs-help.txt` describe both carriers.
 
 ## Discussion
+
+### Comment by bjornregnell at 2026-12-10 17:12
+
+Correction to point 4 of the Description. On this box (Claude Code, 2026-12-10), `/plugin marketplace update
+bjornregnell` followed by `/reload-plugins` DID move the installed plugin from 0.9.2 to 0.10.4, with no separate
+`/plugin update`. So `tt update`'s printed steps were sufficient here; issue 045's two-verb finding came from the
+`claude plugin` CLI on Windows in August and may reflect an older harness. Keep the re-verification in the
+acceptance sketch, but this point is weaker than the Description states.
+
+Partial relief: issue 261210-statusline-plugin-version (`a651486`) puts the plugin version on status line 1,
+orange when it differs from the tools, so drift is now visible every turn even though `tt update` still does not
+read the plugin record.

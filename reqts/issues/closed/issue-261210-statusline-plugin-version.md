@@ -1,6 +1,6 @@
 # Issue 261210-statusline-plugin-version: show the loaded plugin version in status row 1, flag drift from the tools
 
-> status: open 2026-12-10 · labels: statusline, plugin, versioning · summary: line 1 of `tt statusline` names
+> status: closed 2026-12-10, fixed by `a651486` · labels: statusline, plugin, versioning · summary: line 1 of `tt statusline` names
 > nothing about which genscalator is loaded. Add a chip with the plugin version Claude Code has installed for the
 > session, read from `installed_plugins.json`, dim when it matches the tools' `VERSION.txt` and orange
 > `v<plugin>≠<tools>` when the skills and the toolbox have drifted.
@@ -44,3 +44,20 @@ Design:
 * The `tt statusline --help` segment list and `docs/gs-status-legend.txt` describe the chip.
 
 ## Discussion
+
+### Comment by bjornregnell at 2026-12-10 17:12
+
+Done in `a651486`, all acceptance points met.
+
+Verified:
+
+* Test suite green: CliSuite 302/302, including three new tests (pure `PluginVersion.select` with longest-prefix
+  and prefix-not-substring cases, pure `PluginVersion.chip`, and a CLI test of the rendered line with
+  `--plugins-file` / `--tools-version`). Every other suite green; PayloadLayoutSuite's two tests failed only
+  inside a sandbox that cannot spawn Bloop and passed 11/11 when rerun outside it.
+* Live against the real `installed_plugins.json` (plugin 0.10.4 after a marketplace update, checkout 0.10.4):
+  `genscalator 17:10:53  v0.10.4  o5.5` (dim). With `--tools-version 0.11.0`: `v0.10.4≠0.11.0` (orange).
+
+Not done here: the native binary is stale after this edit, so `tt statusline` runs through the scala-cli
+fallback until `scala-cli run deploy/buildnative.sc` is run. Issue 261210-update-ignores-plugin stays open:
+the chip shows drift, but `tt update` still does not read the plugin record.
