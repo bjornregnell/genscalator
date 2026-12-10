@@ -1,6 +1,6 @@
 # Issue 064: the session chip shows `dir: ?` until a writer happens to run, because `dir` has no fallback while `started` beside it has one
 
-> status: open 2026-09-23 · labels: statusline, session, agent-ergonomics, asymmetry · measured
+> status: closed 2026-12-10, fixed by `04b8762` · labels: statusline, session, agent-ergonomics, asymmetry · measured
 > against: v0.10.2 (from `VERSION.txt`) at `b410903`, Scala 3.9.0, Linux · summary: the `cwd` stamp is
 > written by WRITERS only (`tt mode add|rm` at `mode.scala:122`, `tt session` at `session.scala:154`
 > and `:256`), and statusline is read-mostly by contract and never stamps. `statusline.scala:720` reads
@@ -186,3 +186,26 @@ caller. Verified BY RUNNING the four reproduction steps, including `tt json keys
 payload. NOT verified, and flagged in the reproduction section: the `dir: ?` symptom in the measuring
 session (a writer ran first, so the stamp existed), and whether the currently installed Claude Code
 still sends those fields — the captured payload is from 2026-07-24.
+
+### Comment by bjornregnell at 2026-12-10 17:47
+
+Fixed in `04b8762`, following the acceptance sketch.
+
+**Both open evidence gaps are now closed.** The symptom was seen live: this session had run only read-only
+commands and row 2 showed `dir: ?`. And a fresh capture (dump marker armed, one render, marker removed;
+payload dated 2026-12-10 17:39) shows the currently installed Claude Code still sends both
+`workspace.current_dir` and top-level `cwd`, identical values.
+
+What shipped:
+
+* The chain the sketch asked for: stamped cwd → `workspace.current_dir` → top-level `cwd` → `?`, via two
+  pure helpers in `statusline.scala`, `jsonDir` (the harness's dir, blank values ignored) and `sessionDir`
+  (stamp wins). `dirLabel` is untouched. The JSON is preferred over the process's working directory, and the
+  docstring records why `current_dir` and not `project_dir` / `repo`.
+* Statusline still stamps nothing. The fallback is not dimmed, matching `started` (the sketch's "neither").
+* The plugin version chip added earlier today (issue 261210-statusline-plugin-version) was the first reader of
+  `workspace.current_dir`; it now shares `jsonDir`, so the two cannot disagree on the session directory.
+* Four `SessionCliSuite` tests, one per link: `current_dir` wins over `cwd`; `cwd` alone; a stamp beats a
+  different JSON dir (the orphan-recovery test); neither (and a blank `current_dir`) gives `?`, plus a check
+  that rendering with a JSON dir creates no cwd stamp. Full suite green: 44 suites, 0 failures,
+  SessionCliSuite 24/24.
